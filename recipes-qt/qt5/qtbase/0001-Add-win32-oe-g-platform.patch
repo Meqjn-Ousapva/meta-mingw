@@ -1,21 +1,21 @@
-From 3e753af37a354ad4aafb5be85800109fd66b7793 Mon Sep 17 00:00:00 2001
+From 2fc756da1fd19d3b48b21f06a10d528236449b00 Mon Sep 17 00:00:00 2001
 From: Meqjn <meqjn_ousapva@outlook.com>
-Date: Mon, 8 Sep 2025 15:33:25 +0800
+Date: Wed, 17 Sep 2025 14:12:44 +0800
 Subject: [PATCH] Add-win32-oe-g-platform
 
 ---
- mkspecs/win32-oe-g++/qmake.conf      | 52 ++++++++++++++++++++++++++++
+ mkspecs/win32-oe-g++/qmake.conf      | 49 ++++++++++++++++++++++++++++
  mkspecs/win32-oe-g++/qplatformdefs.h |  1 +
- 2 files changed, 53 insertions(+)
+ 2 files changed, 50 insertions(+)
  create mode 100644 mkspecs/win32-oe-g++/qmake.conf
  create mode 100644 mkspecs/win32-oe-g++/qplatformdefs.h
 
 diff --git a/mkspecs/win32-oe-g++/qmake.conf b/mkspecs/win32-oe-g++/qmake.conf
 new file mode 100644
-index 00000000000..75d67a79aae
+index 00000000000..b9314577aeb
 --- /dev/null
 +++ b/mkspecs/win32-oe-g++/qmake.conf
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,49 @@
 +#
 +# qmake configuration for win32-g++
 +#
@@ -37,18 +37,18 @@ index 00000000000..75d67a79aae
 +QMAKE_CXXFLAGS         += -fno-keep-inline-dllexport
 +QMAKE_CXXFLAGS_WARN_ON  = $$QMAKE_CFLAGS_WARN_ON
 +
-+QMAKE_LINK         = $$(OE_QMAKE_LINK)
-+QMAKE_LINK_SHLIB   = $$(OE_QMAKE_LINK)
-+QMAKE_LINK_C       = $$(OE_QMAKE_LINK)
-+QMAKE_LINK_C_SHLIB = $$(OE_QMAKE_LINK)
-+QMAKE_CFLAGS_ISYSTEM =
++QMAKE_LINK         = $$(OE_QMAKE_CXX)
++QMAKE_LINK_SHLIB   = $$(OE_QMAKE_CXX)
++QMAKE_LINK_C       = $$(OE_QMAKE_CC)
++QMAKE_LINK_C_SHLIB = $$(OE_QMAKE_CC)
++#QMAKE_CFLAGS_ISYSTEM =
 +
 +QMAKE_CFLAGS_LTCG       = -flto
 +QMAKE_CXXFLAGS_LTCG     = $$QMAKE_CFLAGS_LTCG
 +QMAKE_LFLAGS_LTCG       = $$QMAKE_CFLAGS_LTCG
 +
-+QMAKE_CFLAGS                += $$(OE_QMAKE_CFLAGS)
-+QMAKE_CXXFLAGS              += $$(OE_QMAKE_CXXFLAGS)
++#QMAKE_CFLAGS                += $$(OE_QMAKE_CFLAGS)
++#QMAKE_CXXFLAGS              += $$(OE_QMAKE_CXXFLAGS)
 +QMAKE_LFLAGS                += $$(OE_QMAKE_LDFLAGS)
 +
 +QMAKE_AR              = $$(OE_QMAKE_AR) cqs
@@ -56,16 +56,13 @@ index 00000000000..75d67a79aae
 +QMAKE_STRIP           = $$(OE_QMAKE_STRIP)
 +QMAKE_LIB             = $$(OE_QMAKE_AR) -rc
 +QMAKE_RC              = $$(OE_QMAKE_WINDRES)
++QMAKE_NM              = $$(OE_QMAKE_NM) -P
 +
-+include(../common/gcc-base-unix.conf)
-+
-+# *FLAGS from gcc-base.conf
-+QMAKE_CFLAGS                += $$(OE_QMAKE_CFLAGS)
-+QMAKE_CXXFLAGS              += $$(OE_QMAKE_CXXFLAGS)
-+QMAKE_LFLAGS                += $$(OE_QMAKE_LDFLAGS)
++#QMAKE_LFLAGS += -static -static-libgcc
++#DEFINES += QT_STATIC_BUILD
 +
 +# for the SDK
-+isEmpty(QMAKE_QT_CONFIG):QMAKE_QT_CONFIG = $$(OE_QMAKE_QT_CONFIG)
++#isEmpty(QMAKE_QT_CONFIG):QMAKE_QT_CONFIG = $$(OE_QMAKE_QT_CONFIG)
 +
 +load(qt_config)
 diff --git a/mkspecs/win32-oe-g++/qplatformdefs.h b/mkspecs/win32-oe-g++/qplatformdefs.h
