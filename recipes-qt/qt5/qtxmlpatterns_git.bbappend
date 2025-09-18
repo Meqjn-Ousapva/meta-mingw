@@ -1,1 +1,1 @@
-EXTRA_QMAKEVARS_POST += " -spec win32-g++ "
+EXTRA_QMAKEVARS_POST:class-nativesdk += " -spec win32-oe-g++ "
