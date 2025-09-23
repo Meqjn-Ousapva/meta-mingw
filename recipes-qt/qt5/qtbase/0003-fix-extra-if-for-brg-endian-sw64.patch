@@ -1,0 +1,13 @@
+diff --git a/src/3rdparty/sha3/brg_endian.h b/src/3rdparty/sha3/brg_endian.h
+index e3907596..9d3c608b 100644
+--- a/src/3rdparty/sha3/brg_endian.h
++++ b/src/3rdparty/sha3/brg_endian.h
+@@ -105,7 +105,7 @@ Changes for ARM 9/9/2010 [Downstream relative to Gladman's GitHub, upstream to Q
+ #if !defined(PLATFORM_BYTE_ORDER)
+ 
+ #if   defined( __alpha__ ) || defined( __alpha ) || defined( i386 )       || \
+-#if   defined( __sw_64__ ) || defined( __sw_64 ) || \
++      defined( __sw_64__ ) || defined( __sw_64 ) || \
+       defined( __i386__ )  || defined( _M_I86 )  || defined( _M_IX86 )    || \
+       defined( __OS2__ )   || defined( sun386 )  || defined( __TURBOC__ ) || \
+       defined( vax )       || defined( vms )     || defined( VMS )        || \
