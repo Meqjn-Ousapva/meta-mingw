@@ -1,8 +1,7 @@
 FILESEXTRAPATHS:append := ":${THISDIR}/qtbase"
 SRC_URI += "\
     file://0001-Add-win32-oe-g-platform.patch \
-    file://host-mingw.patch \
-    file://aarch64-oe.patch  \
+    file://0002-FIX-_FILE_ID_INFO-compile-error.patch \
 "
 
 #XPLATFORM = "linux-aarch64-gnu-g++"
@@ -60,8 +59,6 @@ do_configure() {
         -device-option OE_QMAKE_SYSROOT=${RECIPE_SYSROOT} \
         ${QT_CONFIG_FLAGS}
 }
-
-export OE_QMAKE_WINDRES= "${WINDRES}"
 
 PATH:prepend = "${STAGING_DIR_NATIVE}/usr/bin/aarch64-oe-linux/:"
 DEPENDS += " gcc-cross-canadian-aarch64 "
