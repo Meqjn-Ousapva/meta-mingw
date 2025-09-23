@@ -1,44 +1,44 @@
-gdbm 1.23 win32
+From da3e1405fe25b663864f426d9669cd8ca9294a50 Mon Sep 17 00:00:00 2001
+From: lifeipian <lifeipian@ncti-gba.cn>
+Date: Tue, 9 Sep 2025 08:26:59 +0000
+Subject: [PATCH] fix-gdbm-1.23-win32
 
-the patch is refered to:
-https://github.com/StrawberryPerl/build-extlibs/pull/39/commits/cb1f48c7c7ba61397a86d8f401e9ad9cc2177b9b
-
-Upstream-Status: Inappropriate [oe-specific]
-
-Signed-off-by: Li Wang <li.wang@...>
+Signed-off-by: lifeipian <lifeipian@ncti-gba.cn>
 ---
- compat/dbmopen.c  |   50 ++++++++++++++++++++++++++------
- src/fullio.c      |    6 +++
- src/gdbmdump.c    |   14 +--------
- src/gdbmexp.c     |   10 ++++--
- src/gdbmimp.c     |    4 ++
- src/gdbmload.c    |    8 ++---
- src/gdbmopen.c    |    9 +++--
- src/gdbmsync.c    |    2 +
- src/lock.c        |   83 ++++++++++++++++++++++++++++++++++++++++++++++++++++--
- src/recover.c     |   34 ++++++++++++++++++++++
- src/systems.h     |   14 ++++++++-
- tests/dtdel.c     |    8 ++++-
- tests/dtdump.c    |   10 +++++-
- tests/dtfetch.c   |    8 ++++-
- tests/dtload.c    |    9 +++++
- tests/gtdel.c     |    8 ++++-
- tests/gtdump.c    |    8 ++++-
- tests/gtfetch.c   |    8 ++++-
- tests/gtload.c    |    8 ++++-
- tests/gtopt.c     |   10 +++++-
- tests/gtver.c     |    5 +++
- tests/num2word.c  |    9 ++++-
- tools/gdbm_load.c |    8 ++---
- tools/gdbmshell.c |   19 +++++++++---
- tools/gdbmtool.c  |    6 +--
- tools/mem.c       |    2 -
- tools/parseopt.c  |    3 +
- tools/progname.c  |    2 -
- tools/util.c      |    3 +
- tools/wordwrap.c  |    8 +++++
- 30 files changed, 312 insertions(+), 64 deletions(-)
+ compat/dbmopen.c  |  67 ++--
+ src/fullio.c      |   6 +
+ src/gdbmdump.c    | 386 ++++++++++----------
+ src/gdbmexp.c     |  12 +-
+ src/gdbmimp.c     |   4 +
+ src/gdbmload.c    |  11 +-
+ src/gdbmopen.c    |   9 +-
+ src/gdbmsync.c    |   2 +
+ src/lock.c        |  83 ++++-
+ src/recover.c     | 873 ++++++++++++++++++++++++----------------------
+ src/systems.h     |  14 +-
+ tests/dtdel.c     |   8 +-
+ tests/dtdump.c    |  10 +-
+ tests/dtfetch.c   |   8 +-
+ tests/dtload.c    |   9 +-
+ tests/gtdel.c     |   8 +-
+ tests/gtdump.c    |   8 +-
+ tests/gtfetch.c   |   8 +-
+ tests/gtload.c    |  10 +-
+ tests/gtopt.c     |  10 +-
+ tests/gtver.c     |   4 +
+ tests/num2word.c  |   9 +-
+ tools/gdbm_load.c | 642 +++++++++++++++++-----------------
+ tools/gdbmshell.c |  21 +-
+ tools/gdbmtool.c  |   6 +-
+ tools/mem.c       |   2 +-
+ tools/parseopt.c  |   2 +-
+ tools/progname.c  |   2 +-
+ tools/util.c      |   3 +-
+ tools/wordwrap.c  |  10 +-
+ 30 files changed, 1240 insertions(+), 1007 deletions(-)
 
+diff --git a/compat/dbmopen.c b/compat/dbmopen.c
+index d770197..f248582 100644
 --- a/compat/dbmopen.c
 +++ b/compat/dbmopen.c
 @@ -57,13 +57,17 @@ putint (unsigned char *cp, unsigned n)
@@ -60,7 +60,7 @@ Signed-off-by: Li Wang <li.wang@...>
  
    if (mode & GDBM_CLOEXEC)
      flags |= O_CLOEXEC;
-@@ -75,22 +79,49 @@ ndbm_open_dir_file0 (const char *file_na
+@@ -75,31 +79,49 @@ ndbm_open_dir_file0 (const char *file_name, int pagfd, int mode)
      } 
        
    /* Previous versions of GDBM linked pag to dir. Try to detect this: */
@@ -92,7 +92,19 @@ Signed-off-by: Li Wang <li.wang@...>
  	{
  	  if (st.st_dev == pagst.st_dev && st.st_ino == pagst.st_ino)
  	    {
--	      if (unlink (file_name))
+-	      if (flags == O_RDONLY)
+-		{
+-		  /*
+-		   * Don't touch the link if the database is opened read-only.
+-		   * Return a meaningful file descriptor for the sake
+-		   * of those programs that compare it with pagfd trying
+-		   * to detect old GDBM versions (as Sendmail does).
+-		   */
+-		  if ((fd = open ("/dev/null", flags)) == -1)
+-		    gdbm_set_errno (NULL, GDBM_FILE_OPEN_ERROR, TRUE); 
+-		  return fd;
+-		}
+-	      else if (unlink (file_name))
 +#endif
 +	      int ret = unlink (file_name);
 +#ifdef _WIN32
@@ -100,10 +112,11 @@ Signed-off-by: Li Wang <li.wang@...>
 +#endif
 +	      if (ret)
  		{
- 		  if ((mode & GDBM_OPENMASK) == GDBM_READER)
- 		    /* Ok, try to cope with it. */
- 		    return pagfd;
- 		  else if (errno != ENOENT)
+-		  if (errno != ENOENT)
++		  if ((mode & GDBM_OPENMASK) == GDBM_READER)
++		    /* Ok, try to cope with it. */
++		    return pagfd;
++		  else if (errno != ENOENT)
  		    {
 -		      gdbm_set_errno (NULL, GDBM_FILE_OPEN_ERROR, TRUE); 
 +		      gdbm_set_errno (NULL, GDBM_FILE_OPEN_ERROR, TRUE);
@@ -113,7 +126,7 @@ Signed-off-by: Li Wang <li.wang@...>
  		}
  	    }
  	  else
-@@ -108,7 +139,7 @@ ndbm_open_dir_file0 (const char *file_na
+@@ -117,7 +139,7 @@ ndbm_open_dir_file0 (const char *file_name, int pagfd, int mode)
  	}
        else
  	{
@@ -122,7 +135,7 @@ Signed-off-by: Li Wang <li.wang@...>
  	  if (fd == -1)
  	    {
  	      gdbm_set_errno (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
-@@ -140,7 +171,7 @@ ndbm_open_dir_file0 (const char *file_na
+@@ -156,7 +178,7 @@ ndbm_open_dir_file0 (const char *file_name, int pagfd, int mode)
      }
    
    /* File does not exist.  Create it. */
@@ -131,7 +144,7 @@ Signed-off-by: Li Wang <li.wang@...>
    if (fd >= 0)
      {
        putint (dirbuf, GDBM_DIR_MAGIC);
-@@ -160,10 +191,11 @@ ndbm_open_dir_file0 (const char *file_na
+@@ -176,10 +198,11 @@ ndbm_open_dir_file0 (const char *file_name, int pagfd, int mode)
  }
  
  static int
@@ -144,7 +157,7 @@ Signed-off-by: Li Wang <li.wang@...>
    
    if (!file_name)
      {
-@@ -171,7 +203,7 @@ ndbm_open_dir_file (const char *base, in
+@@ -187,7 +210,7 @@ ndbm_open_dir_file (const char *base, int pagfd, int mode)
        return -1;
      }
    fd = ndbm_open_dir_file0 (strcat (strcpy (file_name, base), DIRSUF),
@@ -153,7 +166,7 @@ Signed-off-by: Li Wang <li.wang@...>
    free (file_name);
    return fd;
  }
-@@ -264,7 +296,7 @@ dbm_open (char *file, int flags, int mod
+@@ -280,7 +303,7 @@ dbm_open (char *file, int flags, int mode)
      }
    else
      {
@@ -162,9 +175,11 @@ Signed-off-by: Li Wang <li.wang@...>
        if (dbm->dirfd == -1)
  	{
  	  gdbm_close (dbm->file);
+diff --git a/src/fullio.c b/src/fullio.c
+index 8051883..f67f9c6 100644
 --- a/src/fullio.c
 +++ b/src/fullio.c
-@@ -84,7 +84,13 @@ _gdbm_full_write (GDBM_FILE dbf, void *b
+@@ -84,7 +84,13 @@ _gdbm_full_write (GDBM_FILE dbf, void *buffer, size_t size)
  int
  _gdbm_file_extend (GDBM_FILE dbf, off_t size)
  {
@@ -178,109 +193,403 @@ Signed-off-by: Li Wang <li.wang@...>
    char *buf;
    off_t file_end;
  
---- a/tools/gdbm_load.c
-+++ b/tools/gdbm_load.c
-@@ -18,16 +18,12 @@
- # include "gdbm.h"
- # include "gdbmapp.h"
- # include "gdbmdefs.h"
--# include <pwd.h>
--# include <grp.h>
- 
- int replace = 0;
- int meta_mask = 0;
- int no_meta_option;
- 
- int mode;
--uid_t owner_uid;
--gid_t owner_gid;
- 
- char *parseopt_program_doc = N_("load a GDBM database from a file");
- char *parseopt_program_args = N_("FILE [DB_FILE]");
-@@ -45,6 +41,7 @@ struct gdbm_option optab[] = {
- static int
- set_meta_info (GDBM_FILE dbf)
- {
-+#if 0
-   if (meta_mask)
-     {
-       int fd = gdbm_fdesc (dbf);
-@@ -63,6 +60,7 @@ set_meta_info (GDBM_FILE dbf)
- 	  return 1;
- 	}
-     }
-+#endif
-   return 0;
- }
- 
-@@ -139,6 +137,7 @@ main (int argc, char **argv)
- 	}
- 	break;
- 
-+#if 0
-       case 'u':
- 	{
- 	  size_t len;
-@@ -198,6 +197,7 @@ main (int argc, char **argv)
- 	  meta_mask |= GDBM_META_MASK_OWNER;
- 	}
- 	break;
-+#endif
- 	  
-       case 'r':
- 	replace = 1;
+diff --git a/src/gdbmdump.c b/src/gdbmdump.c
+index 7caf805..631ca73 100644
 --- a/src/gdbmdump.c
 +++ b/src/gdbmdump.c
-@@ -17,8 +17,6 @@
- # include "autoconf.h"
- # include "gdbmdefs.h"
- # include "gdbm.h"
+@@ -14,202 +14,190 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
+ 
+-# include "autoconf.h"
+-# include "gdbmdefs.h"
+-# include "gdbm.h"
 -# include <pwd.h>
 -# include <grp.h>
- # include <time.h>
- 
- static int
-@@ -56,8 +54,6 @@ _gdbm_dump_ascii (GDBM_FILE dbf, FILE *f
-   time_t t;
-   int fd;
-   struct stat st;
+-# include <time.h>
+-
+-static int
+-print_datum (datum const *dat, unsigned char **bufptr,
+-	     size_t *bufsize, FILE *fp)
+-{
+-  int rc;
+-  size_t len;
+-  unsigned char *p;
+-  
+-  fprintf (fp, "#:len=%lu\n", (unsigned long) dat->dsize);
+-  rc = _gdbm_base64_encode ((unsigned char*) dat->dptr, dat->dsize,
+-			    bufptr, bufsize, &len);
+-  if (rc)
+-    return rc;
+-  
+-  p = *bufptr;
+-  while (len)
+-    {
+-      size_t n = len;
+-      if (n > _GDBM_MAX_DUMP_LINE_LEN)
+-	n = _GDBM_MAX_DUMP_LINE_LEN;
+-      if (fwrite (p, n, 1, fp) != 1)
+-	return GDBM_FILE_WRITE_ERROR;
+-      fputc ('\n', fp);
+-      len -= n;
+-      p += n;
+-    }
+-  return 0;
+-}
+-
+-int
+-_gdbm_dump_ascii (GDBM_FILE dbf, FILE *fp)
+-{
+-  time_t t;
+-  int fd;
+-  struct stat st;
 -  struct passwd *pw;
 -  struct group *gr;
-   datum key;
-   size_t count = 0;
-   unsigned char *buffer = NULL;
-@@ -76,13 +72,7 @@ _gdbm_dump_ascii (GDBM_FILE dbf, FILE *f
- 
-   fprintf (fp, "#:file=%s\n", dbf->name);
-   fprintf (fp, "#:uid=%lu,", (unsigned long) st.st_uid);
+-  datum key;
+-  size_t count = 0;
+-  unsigned char *buffer = NULL;
+-  size_t bufsize = 0;
+-  int rc = 0;
+-
+-  fd = gdbm_fdesc (dbf);
+-  if (fstat (fd, &st))
+-    return GDBM_FILE_STAT_ERROR;
+-
+-  /* Print header */
+-  time (&t);
+-  fprintf (fp, "# GDBM dump file created by %s on %s",
+-	   gdbm_version, ctime (&t));
+-  fprintf (fp, "#:version=1.1\n");
+-
+-  fprintf (fp, "#:file=%s\n", dbf->name);
+-  fprintf (fp, "#:uid=%lu,", (unsigned long) st.st_uid);
 -  pw = getpwuid (st.st_uid);
 -  if (pw)
 -    fprintf (fp, "user=%s,", pw->pw_name);
-   fprintf (fp, "gid=%lu,", (unsigned long) st.st_gid);
+-  fprintf (fp, "gid=%lu,", (unsigned long) st.st_gid);
 -  gr = getgrgid (st.st_gid);
 -  if (gr)
 -    fprintf (fp, "group=%s,", gr->gr_name);
-   fprintf (fp, "mode=%03o\n", st.st_mode & 0777);
-   fprintf (fp, "#:format=%s\n", dbf->xheader ? "numsync" : "standard");
-   fprintf (fp, "# End of header\n");
-@@ -179,7 +169,7 @@ gdbm_dump (GDBM_FILE dbf, const char *fi
-   switch (open_flags)
-     {
-     case GDBM_WRCREAT:
+-  fprintf (fp, "mode=%03o\n", st.st_mode & 0777);
+-  fprintf (fp, "#:format=%s\n", dbf->xheader ? "numsync" : "standard");
+-  fprintf (fp, "# End of header\n");
+-  
+-  key = gdbm_firstkey (dbf);
+-
+-  while (key.dptr)
+-    {
+-      datum nextkey;
+-      datum data = gdbm_fetch (dbf, key);
+-      if (data.dptr)
+- 	{
+-	  if ((rc = print_datum (&key, &buffer, &bufsize, fp)) ||
+-	      (rc = print_datum (&data, &buffer, &bufsize, fp)))
+-	    {
+-	      free (key.dptr);
+-	      free (data.dptr);
+-	      GDBM_SET_ERRNO (dbf, rc, FALSE);
+-	      break;
+-	    }
+- 	}
+-      else
+-	break;
+-      nextkey = gdbm_nextkey (dbf, key);
+-      free (key.dptr);
+-      free (data.dptr);
+-      key = nextkey;
+-      count++;
+-    }
+-
+-  /* FIXME: Something like that won't hurt, although load does not
+-     use it currently. */
+-  fprintf (fp, "#:count=%lu\n", (unsigned long) count);
+-  fprintf (fp, "# End of data\n");
+-  
+-  if (rc == 0)
+-    {
+-      rc = gdbm_last_errno (dbf);
+-      if (rc == GDBM_ITEM_NOT_FOUND)
+-	{
+-	  gdbm_clear_error (dbf);
+-	  gdbm_errno = GDBM_NO_ERROR;
+-	  rc = 0;
+-	}
+-    }
+-  free (buffer);
+-
+-  return rc ? -1 : 0;
+-}
+-
+-int
+-gdbm_dump_to_file (GDBM_FILE dbf, FILE *fp, int format)
+-{
+-  int rc;
+-  
+-  /* Return immediately if the database needs recovery */	
+-  GDBM_ASSERT_CONSISTENCY (dbf, -1);
+-  
+-  switch (format)
+-    {
+-    case GDBM_DUMP_FMT_BINARY:
+-      rc = gdbm_export_to_file (dbf, fp) == -1;
+-      break;
+-
+-    case GDBM_DUMP_FMT_ASCII:
+-      rc = _gdbm_dump_ascii (dbf, fp);
+-      break;
+-
+-    default:
+-      GDBM_SET_ERRNO (NULL, GDBM_BAD_OPEN_FLAGS, FALSE);
+-      return EINVAL;
+-    }
+-  
+-  if (rc == 0 && ferror (fp))
+-    {
+-      GDBM_SET_ERRNO (NULL, GDBM_FILE_WRITE_ERROR, FALSE);
+-      rc = -1;
+-    }
+-
+-  return rc;
+-}
+-
+-int
+-gdbm_dump (GDBM_FILE dbf, const char *filename, int fmt, int open_flags,
+-	   int mode)
+-{
+-  int nfd, rc;
+-  FILE *fp;
+-  
+-  /* Return immediately if the database needs recovery */	
+-  GDBM_ASSERT_CONSISTENCY (dbf, -1);
+-  
+-  /* Only support GDBM_WCREAT or GDBM_NEWDB */
+-  switch (open_flags)
+-    {
+-    case GDBM_WRCREAT:
 -      nfd = open (filename, O_WRONLY | O_CREAT | O_EXCL, mode);
-+      nfd = open (filename, O_WRONLY | O_BINARY | O_CREAT | O_EXCL, mode);
-       if (nfd == -1)
- 	{
- 	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
-@@ -187,7 +177,7 @@ gdbm_dump (GDBM_FILE dbf, const char *fi
- 	}
-       break;
-     case GDBM_NEWDB:
+-      if (nfd == -1)
+-	{
+-	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+-	  return -1;
+-	}
+-      break;
+-    case GDBM_NEWDB:
 -      nfd = open (filename, O_WRONLY | O_CREAT | O_TRUNC, mode);
-+      nfd = open (filename, O_WRONLY | O_BINARY | O_CREAT | O_TRUNC, mode);
-       if (nfd == -1)
- 	{
- 	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+-      if (nfd == -1)
+-	{
+-	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+-	  return -1;
+-	}
+-      break;
+-    default:
+-      GDBM_SET_ERRNO (NULL, GDBM_BAD_OPEN_FLAGS, FALSE);
+-      return -1;
+-  }
+-
+-  fp = fdopen (nfd, "w");
+-  if (!fp)
+-    {
+-      close (nfd);
+-      GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+-      return -1;
+-    }
+-  rc = gdbm_dump_to_file (dbf, fp, fmt);
+-  fclose (fp);
+-  return rc;
+-}
+-
+-
+-
++   # include "autoconf.h"
++   # include "gdbmdefs.h"
++   # include "gdbm.h"
++   # include <time.h>
++   
++   static int
++   print_datum (datum const *dat, unsigned char **bufptr,
++          size_t *bufsize, FILE *fp)
++   {
++     int rc;
++     size_t len;
++     unsigned char *p;
++     
++     fprintf (fp, "#:len=%lu\n", (unsigned long) dat->dsize);
++     rc = _gdbm_base64_encode ((unsigned char*) dat->dptr, dat->dsize,
++             bufptr, bufsize, &len);
++     if (rc)
++       return rc;
++     
++     p = *bufptr;
++     while (len)
++       {
++         size_t n = len;
++         if (n > _GDBM_MAX_DUMP_LINE_LEN)
++     n = _GDBM_MAX_DUMP_LINE_LEN;
++         if (fwrite (p, n, 1, fp) != 1)
++     return GDBM_FILE_WRITE_ERROR;
++         fputc ('\n', fp);
++         len -= n;
++         p += n;
++       }
++     return 0;
++   }
++   
++   int
++   _gdbm_dump_ascii (GDBM_FILE dbf, FILE *fp)
++   {
++     time_t t;
++     int fd;
++     struct stat st;
++     datum key;
++     size_t count = 0;
++     unsigned char *buffer = NULL;
++     size_t bufsize = 0;
++     int rc = 0;
++   
++     fd = gdbm_fdesc (dbf);
++     if (fstat (fd, &st))
++       return GDBM_FILE_STAT_ERROR;
++   
++     /* Print header */
++     time (&t);
++     fprintf (fp, "# GDBM dump file created by %s on %s",
++        gdbm_version, ctime (&t));
++     fprintf (fp, "#:version=1.1\n");
++   
++     fprintf (fp, "#:file=%s\n", dbf->name);
++     fprintf (fp, "#:uid=%lu,", (unsigned long) st.st_uid);
++     fprintf (fp, "gid=%lu,", (unsigned long) st.st_gid);
++     fprintf (fp, "mode=%03o\n", st.st_mode & 0777);
++     fprintf (fp, "#:format=%s\n", dbf->xheader ? "numsync" : "standard");
++     fprintf (fp, "# End of header\n");
++     
++     key = gdbm_firstkey (dbf);
++   
++     while (key.dptr)
++       {
++         datum nextkey;
++         datum data = gdbm_fetch (dbf, key);
++         if (data.dptr)
++      {
++       if ((rc = print_datum (&key, &buffer, &bufsize, fp)) ||
++           (rc = print_datum (&data, &buffer, &bufsize, fp)))
++         {
++           free (key.dptr);
++           free (data.dptr);
++           GDBM_SET_ERRNO (dbf, rc, FALSE);
++           break;
++         }
++      }
++         else
++     break;
++         nextkey = gdbm_nextkey (dbf, key);
++         free (key.dptr);
++         free (data.dptr);
++         key = nextkey;
++         count++;
++       }
++   
++     /* FIXME: Something like that won't hurt, although load does not
++        use it currently. */
++     fprintf (fp, "#:count=%lu\n", (unsigned long) count);
++     fprintf (fp, "# End of data\n");
++     
++     if (rc == 0)
++       {
++         rc = gdbm_last_errno (dbf);
++         if (rc == GDBM_ITEM_NOT_FOUND)
++     {
++       gdbm_clear_error (dbf);
++       gdbm_errno = GDBM_NO_ERROR;
++       rc = 0;
++     }
++       }
++     free (buffer);
++   
++     return rc ? -1 : 0;
++   }
++   
++   int
++   gdbm_dump_to_file (GDBM_FILE dbf, FILE *fp, int format)
++   {
++     int rc;
++     
++     /* Return immediately if the database needs recovery */	
++     GDBM_ASSERT_CONSISTENCY (dbf, -1);
++     
++     switch (format)
++       {
++       case GDBM_DUMP_FMT_BINARY:
++         rc = gdbm_export_to_file (dbf, fp) == -1;
++         break;
++   
++       case GDBM_DUMP_FMT_ASCII:
++         rc = _gdbm_dump_ascii (dbf, fp);
++         break;
++   
++       default:
++         GDBM_SET_ERRNO (NULL, GDBM_BAD_OPEN_FLAGS, FALSE);
++         return EINVAL;
++       }
++     
++     if (rc == 0 && ferror (fp))
++       {
++         GDBM_SET_ERRNO (NULL, GDBM_FILE_WRITE_ERROR, FALSE);
++         rc = -1;
++       }
++   
++     return rc;
++   }
++   
++   int
++   gdbm_dump (GDBM_FILE dbf, const char *filename, int fmt, int open_flags,
++        int mode)
++   {
++     int nfd, rc;
++     FILE *fp;
++     
++     /* Return immediately if the database needs recovery */	
++     GDBM_ASSERT_CONSISTENCY (dbf, -1);
++     
++     /* Only support GDBM_WCREAT or GDBM_NEWDB */
++     switch (open_flags)
++       {
++       case GDBM_WRCREAT:
++         nfd = open (filename, O_WRONLY | O_BINARY | O_CREAT | O_EXCL, mode);
++         if (nfd == -1)
++     {
++       GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
++       return -1;
++     }
++         break;
++       case GDBM_NEWDB:
++         nfd = open (filename, O_WRONLY | O_BINARY | O_CREAT | O_TRUNC, mode);
++         if (nfd == -1)
++     {
++       GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
++       return -1;
++     }
++         break;
++       default:
++         GDBM_SET_ERRNO (NULL, GDBM_BAD_OPEN_FLAGS, FALSE);
++         return -1;
++       }
++   
++     fp = fdopen (nfd, "w");
++     if (!fp)
++       {
++         close (nfd);
++         GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
++         return -1;
++       }
++     rc = gdbm_dump_to_file (dbf, fp, fmt);
++     fclose (fp);
++     return rc;
++   }
++   
+\ No newline at end of file
+diff --git a/src/gdbmexp.c b/src/gdbmexp.c
+index 6f20fe6..ec8b230 100644
 --- a/src/gdbmexp.c
 +++ b/src/gdbmexp.c
 @@ -18,7 +18,11 @@
@@ -295,7 +604,7 @@ Signed-off-by: Li Wang <li.wang@...>
  
  #ifdef GDBM_EXPORT_18
  # define GDBM_SET_ERRNO(dbf, ec, fatal) gdbm_errno = ec
-@@ -108,7 +112,7 @@ gdbm_export (GDBM_FILE dbf, const char *
+@@ -108,7 +112,7 @@ gdbm_export (GDBM_FILE dbf, const char *exportfile, int flags, int mode)
    switch (flags)
      {
      case GDBM_WRCREAT:
@@ -304,7 +613,7 @@ Signed-off-by: Li Wang <li.wang@...>
        if (nfd == -1)
  	{
  	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
-@@ -116,7 +120,7 @@ gdbm_export (GDBM_FILE dbf, const char *
+@@ -116,7 +120,7 @@ gdbm_export (GDBM_FILE dbf, const char *exportfile, int flags, int mode)
  	}
        break;
      case GDBM_NEWDB:
@@ -313,15 +622,20 @@ Signed-off-by: Li Wang <li.wang@...>
        if (nfd == -1)
  	{
  	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
-@@ -132,7 +136,7 @@ gdbm_export (GDBM_FILE dbf, const char *
+@@ -130,9 +134,9 @@ gdbm_export (GDBM_FILE dbf, const char *exportfile, int flags, int mode)
+       GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+ #endif
        return -1;
-   }
+-  }
++    }
  
 -  fp = fdopen (nfd, "w");
 +  fp = fdopen (nfd, "wb");
    if (!fp)
      {
        close (nfd);
+diff --git a/src/gdbmimp.c b/src/gdbmimp.c
+index 73c0b74..79e2578 100644
 --- a/src/gdbmimp.c
 +++ b/src/gdbmimp.c
 @@ -17,7 +17,11 @@
@@ -336,6 +650,8 @@ Signed-off-by: Li Wang <li.wang@...>
  # include <limits.h>
  
  # include "gdbmdefs.h"
+diff --git a/src/gdbmload.c b/src/gdbmload.c
+index 03c5263..ce5fbf7 100644
 --- a/src/gdbmload.c
 +++ b/src/gdbmload.c
 @@ -18,8 +18,6 @@
@@ -347,7 +663,7 @@ Signed-off-by: Li Wang <li.wang@...>
  
  struct datbuf
  {
-@@ -289,13 +287,12 @@ static int
+@@ -289,13 +287,11 @@ static int
  _set_gdbm_meta_info (GDBM_FILE dbf, char *param, int meta_mask)
  {
    unsigned long n;
@@ -357,28 +673,30 @@ Signed-off-by: Li Wang <li.wang@...>
    int meta_flags = 0;
    const char *p;
    char *end;
- 
-+#if 0
+-
++  #if 0
    if (!(meta_mask & GDBM_META_MASK_OWNER))
      {
        p = getparm (param, "user");
-@@ -341,6 +338,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char
+@@ -341,7 +337,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char *param, int meta_mask)
  	    }
  	}
      }
-+#endif
-   
+-  
++#endif  
    if (!(meta_mask & GDBM_META_MASK_MODE))
      {
-@@ -357,6 +355,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char
+       p = getparm (param, "mode");
+@@ -356,7 +352,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char *param, int meta_mask)
+ 	    }
  	}
      }
-   
-+#if 0 
+-  
++#if 0  
    if (meta_flags)
      {
        int fd = gdbm_fdesc (dbf);
-@@ -387,6 +386,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char
+@@ -387,6 +383,7 @@ _set_gdbm_meta_info (GDBM_FILE dbf, char *param, int meta_mask)
  	  return 1;
  	}
      }
@@ -386,6 +704,8 @@ Signed-off-by: Li Wang <li.wang@...>
    return 0;
  }
  
+diff --git a/src/gdbmopen.c b/src/gdbmopen.c
+index 183159c..7895365 100644
 --- a/src/gdbmopen.c
 +++ b/src/gdbmopen.c
 @@ -23,7 +23,7 @@
@@ -406,7 +726,7 @@ Signed-off-by: Li Wang <li.wang@...>
    if (fd == -1)
      return -1;
    return close (fd);
-@@ -396,8 +396,7 @@ gdbm_fd_open (int fd, const char *file_n
+@@ -396,8 +396,7 @@ gdbm_fd_open (int fd, const char *file_name, int block_size,
  	      if (!(flags & GDBM_CLOERROR))
  		dbf->desc = -1;
  	      gdbm_close (dbf);
@@ -416,7 +736,7 @@ Signed-off-by: Li Wang <li.wang@...>
  	      return NULL;
  	    }
  	  else
-@@ -737,6 +736,8 @@ gdbm_open (const char *file, int block_s
+@@ -737,6 +736,8 @@ gdbm_open (const char *file, int block_size, int flags, int mode,
      }
    if (flags & GDBM_CLOEXEC)
      fbits |= O_CLOEXEC;
@@ -425,35 +745,21 @@ Signed-off-by: Li Wang <li.wang@...>
    
    fd = open (file, fbits, mode);
    if (fd < 0)
---- a/tools/gdbmtool.c
-+++ b/tools/gdbmtool.c
-@@ -18,10 +18,6 @@
- #include <errno.h>
- #include <ctype.h>
- #include <signal.h>
--#include <pwd.h>
--#include <sys/ioctl.h>
--#include <sys/wait.h>
--#include <termios.h>
- #include <stdarg.h>
- #ifdef HAVE_LOCALE_H
- # include <locale.h>
-@@ -36,6 +32,7 @@ source_rcfile (void)
-     {
-       istr = instream_file_create (GDBMTOOLRC);
+diff --git a/src/gdbmsync.c b/src/gdbmsync.c
+index f035cb1..0debed8 100644
+--- a/src/gdbmsync.c
++++ b/src/gdbmsync.c
+@@ -440,6 +440,8 @@ gdbm_file_sync (GDBM_FILE dbf)
+       GDBM_SET_ERRNO (dbf, GDBM_FILE_SYNC_ERROR, TRUE);
+       r = 1;
      }
-+#if 0
-   else
-     {
-       char *fname;
-@@ -64,6 +61,7 @@ source_rcfile (void)
- 	exit (EXIT_FATAL);
-       yyparse ();
-     }
-+#endif
- }
- 
- #if GDBM_DEBUG_ENABLE
++#elif _WIN32
++  FlushFileBuffers(dbf);
+ #else
+   sync ();
+   sync ();
+diff --git a/src/lock.c b/src/lock.c
+index 423d130..f5d64f4 100644
 --- a/src/lock.c
 +++ b/src/lock.c
 @@ -23,7 +23,7 @@
@@ -567,122 +873,891 @@ Signed-off-by: Li Wang <li.wang@...>
    if (dbf->read_write == GDBM_READER)
      lock_val = flock (dbf->desc, LOCK_SH + LOCK_NB);
    else
---- a/tools/mem.c
-+++ b/tools/mem.c
-@@ -14,7 +14,7 @@
-    You should have received a copy of the GNU General Public License
-    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
- 
--# include "autoconf.h"
-+# include "../autoconf.h"
- # include "gdbm.h"
- # include "gdbmapp.h"
- # include "gdbmdefs.h"
---- a/tools/parseopt.c
-+++ b/tools/parseopt.c
-@@ -14,10 +14,11 @@
-    You should have received a copy of the GNU General Public License
-    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
- 
--# include "autoconf.h"
-+# include "../autoconf.h"
- # include "gdbm.h"
- # include "gdbmapp.h"
- # include "gdbmdefs.h"
-+#include "autoconf.h"
- # include <stdio.h>
- # include <stdarg.h>
- # include <errno.h>
---- a/tools/progname.c
-+++ b/tools/progname.c
-@@ -14,7 +14,7 @@
-    You should have received a copy of the GNU General Public License
-    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
- 
--# include "autoconf.h"
-+# include "../autoconf.h"
- # include "gdbm.h"
- # include "gdbmapp.h"
- # include <string.h>
+diff --git a/src/recover.c b/src/recover.c
+index 9ef43d1..1a60993 100644
 --- a/src/recover.c
 +++ b/src/recover.c
-@@ -19,6 +19,20 @@
+@@ -14,423 +14,458 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
  
- #define TMPSUF ".XXXXXX"
- 
-+#if !HAVE_RENAME
-+#if defined(_WIN32)
-+static int
-+_gdbm_rename (char *old_name, char *new_name)
-+{
-+  if (!MoveFileEx (old_name, new_name, MOVEFILE_REPLACE_EXISTING))
-+    return -1;
-+
-+  return 0;
-+}
-+#define rename _gdbm_rename
-+#endif
-+#endif
-+
- int
- gdbm_copy_meta (GDBM_FILE dst, GDBM_FILE src)
- {
-@@ -29,16 +43,20 @@ gdbm_copy_meta (GDBM_FILE dst, GDBM_FILE
-       GDBM_SET_ERRNO (src, GDBM_FILE_STAT_ERROR, src->need_recovery);
-       return -1;
-     }
-+#if HAVE_FCHOWN
-   if (fchown (dst->desc, st.st_uid, st.st_gid))
-     {
-       GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_OWNER, dst->need_recovery);
-       return -1;
-     }
-+#endif
-+#if HAVE_FCHMOD
-   if (fchmod (dst->desc, st.st_mode & 0777))
-     {
-       GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_MODE, dst->need_recovery);
-       return -1;
-     }
-+#endif
-   return 0;
- }
- 
-@@ -132,18 +150,34 @@ _gdbm_finish_transfer (GDBM_FILE dbf, GD
-     _gdbm_cache_init (new_dbf, dbf->cache_size);
-   
-   /* Move the new file to old name. */
-+#ifdef _WIN32
-+  close (new_dbf->desc);
- 
-+  if (dbf->file_locking)
-+    {
-+      _gdbm_unlock_file (dbf);
-+    }
-+  close (dbf->desc);
-+#endif
-   if (rename (new_dbf->name, dbf->name) != 0)
-     {
-       GDBM_SET_ERRNO (NULL, GDBM_REORGANIZE_FAILED, FALSE);
-+#ifdef _WIN32
-+      dbf->desc = open (dbf->name, O_RDWR|O_BINARY, 0);
-+      new_dbf->desc = open (new_dbf->name, O_RDWR|O_BINARY, 0);
-+#endif
-       gdbm_close (new_dbf);
-       return -1;
-     }
- 
-   /* Fix up DBF to have the correct information for the new file. */
-+#ifdef _WIN32
-+  new_dbf->desc = open (dbf->name, O_RDWR|O_BINARY, 0);
-+#else
-   if (dbf->file_locking)
-     _gdbm_unlock_file (dbf);
-   close (dbf->desc);
-+#endif
-   free (dbf->header);
-   free (dbf->dir);
- 
+-#include "autoconf.h"
+-#include "gdbmdefs.h"
+-
+-#define TMPSUF ".XXXXXX"
+-
+-int
+-gdbm_copy_meta (GDBM_FILE dst, GDBM_FILE src)
+-{
+-  struct stat st;
+-
+-  if (fstat (src->desc, &st))
+-    {
+-      GDBM_SET_ERRNO (src, GDBM_FILE_STAT_ERROR, src->need_recovery);
+-      return -1;
+-    }
+-  if (fchown (dst->desc, st.st_uid, st.st_gid))
+-    {
+-      GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_OWNER, dst->need_recovery);
+-      return -1;
+-    }
+-  if (fchmod (dst->desc, st.st_mode & 0777))
+-    {
+-      GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_MODE, dst->need_recovery);
+-      return -1;
+-    }
+-  return 0;
+-}
+-
+-static char *
+-backup_name (char const *name)
+-{
+-  char *buf;
+-  size_t len;
+-  size_t suf_pos;
+-  size_t suf_len;
+-  
+-#define INITIAL_SUFFIX ".~1~"
+-  
+-  len = strlen (name) + sizeof (INITIAL_SUFFIX);
+-  buf = malloc (len);
+-  if (!buf)
+-    return NULL;
+-  strcpy (buf, name);
+-  suf_pos = strlen (buf) + 2; 
+-  suf_len = 1;
+-  strcat (buf, INITIAL_SUFFIX);
+-
+-  while (access (buf, F_OK) == 0)
+-    {
+-      size_t i = suf_len;
+-      while (buf[suf_pos + i - 1] == '9')
+-	{
+-	  buf[suf_pos + i - 1] = '0';
+-	  i--;
+-	  if (i == 0)
+-	    {
+-	      char *p = realloc (buf, ++len);
+-	      if (!p)
+-		{
+-		  SAVE_ERRNO (free (buf));
+-		  return NULL;
+-		}
+-	      memmove (p + suf_pos + 1, p + suf_pos, suf_len + 2);
+-	      buf = p;
+-	      suf_len++;
+-	      i++;
+-	    }
+-	}
+-      ++buf[suf_pos + i - 1];
+-    }
+-  return buf;
+-}  
+-
+-static int
+-_gdbm_finish_transfer (GDBM_FILE dbf, GDBM_FILE new_dbf,
+-		       gdbm_recovery *rcvr, int flags)
+-{
+-  /* Write everything. */
+-  if (_gdbm_end_update (new_dbf))
+-    {
+-      gdbm_close (new_dbf);
+-      return -1;
+-    }
+-  gdbm_sync (new_dbf);
+-
+-  if (gdbm_copy_meta (new_dbf, dbf))
+-    {
+-      gdbm_close (new_dbf);
+-      return -1;
+-    }
+-  
+-#if HAVE_MMAP
+-  _gdbm_mapped_unmap (dbf);
+-#endif
+-
+-  if (flags & GDBM_RCVR_BACKUP)
+-    {
+-      char *bkname = backup_name (dbf->name);
+-      if (!bkname)
+-	{
+-	  SAVE_ERRNO (gdbm_close (new_dbf));
+-	  GDBM_SET_ERRNO (NULL, GDBM_BACKUP_FAILED, FALSE);
+-	  return -1;
+-	}
+-      if (rename (dbf->name, bkname) != 0)
+-	{
+-	  SAVE_ERRNO (gdbm_close (new_dbf); free (bkname));
+-	  GDBM_SET_ERRNO (NULL, GDBM_BACKUP_FAILED, FALSE);
+-	  return -1;
+-	}
+-      rcvr->backup_name = bkname;
+-    }
+-
+-  /* Restore cache settings */
+-  if (!dbf->cache_auto)
+-    _gdbm_cache_init (new_dbf, dbf->cache_size);
+-  
+-  /* Move the new file to old name. */
+-
+-  if (rename (new_dbf->name, dbf->name) != 0)
+-    {
+-      GDBM_SET_ERRNO (NULL, GDBM_REORGANIZE_FAILED, FALSE);
+-      gdbm_close (new_dbf);
+-      return -1;
+-    }
+-
+-  /* Fix up DBF to have the correct information for the new file. */
+-  if (dbf->file_locking)
+-    _gdbm_unlock_file (dbf);
+-  close (dbf->desc);
+-  free (dbf->header);
+-  free (dbf->dir);
+-
+-  _gdbm_cache_flush (dbf);
+-  _gdbm_cache_free (dbf);
+-
+-  dbf->lock_type         = new_dbf->lock_type;
+-  dbf->desc              = new_dbf->desc;
+-  dbf->header            = new_dbf->header;
+-  dbf->dir               = new_dbf->dir;
+-  dbf->bucket            = new_dbf->bucket;
+-  dbf->bucket_dir        = new_dbf->bucket_dir;
+-
+-  dbf->avail             = new_dbf->avail;
+-  dbf->avail_size        = new_dbf->avail_size;
+-  dbf->xheader           = new_dbf->xheader;
+-
+-  dbf->cache_bits        = new_dbf->cache_bits;  
+-  dbf->cache_size        = new_dbf->cache_size;  
+-  dbf->cache_num         = new_dbf->cache_num;   
+-  dbf->cache             = new_dbf->cache;   
+-  dbf->cache_mru         = new_dbf->cache_mru;   
+-  dbf->cache_lru         = new_dbf->cache_lru;   
+-  dbf->cache_avail       = new_dbf->cache_avail;
+-  
+-  dbf->header_changed    = new_dbf->header_changed;
+-  dbf->directory_changed = new_dbf->directory_changed;
+-
+-  dbf->file_size = -1;
+-  
+-  dbf->mapped_size_max   = new_dbf->mapped_size_max;    
+-  dbf->mapped_region	 = new_dbf->mapped_region;      
+-  dbf->mapped_size	 = new_dbf->mapped_size;        
+-  dbf->mapped_pos	 = new_dbf->mapped_pos;         
+-  dbf->mapped_off	 = new_dbf->mapped_off;         
+-  dbf->mmap_preread      = new_dbf->mmap_preread;        
+-    
+-  free (new_dbf->name);
+-  free (new_dbf);
+-   
+-  /* Make sure the new database is all on disk. */
+-  gdbm_file_sync (dbf);
+-
+-  /* Force the right stuff for a correct bucket cache. */
+-  return _gdbm_get_bucket (dbf, 0);
+-}
+-
+-int
+-_gdbm_next_bucket_dir (GDBM_FILE dbf, int bucket_dir)
+-{
+-  int dir_count = GDBM_DIR_COUNT (dbf);
+-  if (bucket_dir < 0 || bucket_dir >= dir_count)
+-    bucket_dir = dir_count;
+-  else
+-    {
+-      off_t cur = dbf->dir[bucket_dir];
+-      while (++bucket_dir < dir_count && cur == dbf->dir[bucket_dir])
+-	;
+-    }
+-  return bucket_dir;
+-}
+-
+-static int
+-check_db (GDBM_FILE dbf)
+-{
+-  int bucket_dir, i;
+-  int nbuckets = GDBM_DIR_COUNT (dbf);
+-
+-  if (_gdbm_validate_header (dbf))
+-    return 1;
+-  for (bucket_dir = 0; bucket_dir < nbuckets;
+-       bucket_dir = _gdbm_next_bucket_dir (dbf, bucket_dir))
+-    {      
+-      if (_gdbm_get_bucket (dbf, bucket_dir))
+-	return 1;
+-      else
+-	{
+-	  if (dbf->bucket->count < 0
+-	      || dbf->bucket->count > dbf->header->bucket_elems)
+-	    return 1;
+-	  for (i = 0; i < dbf->header->bucket_elems; i++)
+-	    {
+-	      char *dptr;
+-	      datum key;
+-	      int hashval, bucket, off;
+-
+-	      if (dbf->bucket->h_table[i].hash_value == -1)
+-		continue;
+-	      dptr = _gdbm_read_entry (dbf, i);
+-	      if (!dptr)
+-		return 1;
+-	      
+-	      key.dptr   = dptr;
+-	      key.dsize  = dbf->bucket->h_table[i].key_size;
+-
+-	      if (memcmp (dbf->bucket->h_table[i].key_start, key.dptr,
+-			  (SMALL < key.dsize ? SMALL : key.dsize)))
+-		return 1;
+-	      
+-	      _gdbm_hash_key (dbf, key, &hashval, &bucket, &off);
+-	      if (bucket >= nbuckets)
+-		return 1;
+-	      if (hashval != dbf->bucket->h_table[i].hash_value)
+-		return 1;
+-	      if (dbf->dir[bucket] != dbf->dir[bucket_dir])
+-		return 1;
+-	    }
+-	}
+-    }
+-  return 0;
+-}
+-
+-static int
+-run_recovery (GDBM_FILE dbf, GDBM_FILE new_dbf, gdbm_recovery *rcvr, int flags)
+-{
+-  int bucket_dir, i;
+-  int nbuckets = GDBM_DIR_COUNT (dbf);
+-
+-  for (bucket_dir = 0; bucket_dir < nbuckets;
+-       bucket_dir = _gdbm_next_bucket_dir (dbf, bucket_dir))
+-    {
+-      
+-      if (_gdbm_get_bucket (dbf, bucket_dir))
+-	{
+-	  if (flags & GDBM_RCVR_ERRFUN)
+-	    rcvr->errfun (rcvr->data, _("can't read bucket #%d: %s"),
+-			  bucket_dir,
+-			  gdbm_db_strerror (dbf));
+-	  rcvr->failed_buckets++;
+-	  if ((flags & GDBM_RCVR_MAX_FAILED_BUCKETS)
+-	      && rcvr->failed_buckets == rcvr->max_failed_buckets)
+-	    return -1;
+-	  if ((flags & GDBM_RCVR_MAX_FAILURES)
+-	      && (rcvr->failed_buckets + rcvr->failed_keys) == rcvr->max_failures)
+-	    return -1;
+-	}
+-      else
+-	{
+-	  rcvr->recovered_buckets++;
+-	  for (i = 0; i < dbf->header->bucket_elems; i++)
+-	    {
+-	      char *dptr;
+-	      datum key, data;
+-	    
+-	      if (dbf->bucket->h_table[i].hash_value == -1)
+-		continue;
+-	      dptr = _gdbm_read_entry (dbf, i);
+-	      if (dptr)
+-		rcvr->recovered_keys++;
+-	      else
+-		{
+-		  if (flags & GDBM_RCVR_ERRFUN)
+-		    rcvr->errfun (rcvr->data,
+-				  _("can't read key pair %d:%d (%lu:%d): %s"),
+-				  bucket_dir, i,
+-				  (unsigned long) dbf->bucket->h_table[i].data_pointer,
+-				  dbf->bucket->h_table[i].key_size
+-				    + dbf->bucket->h_table[i].data_size,
+-				  gdbm_db_strerror (dbf));
+-		  rcvr->failed_keys++;
+-		  if ((flags & GDBM_RCVR_MAX_FAILED_KEYS)
+-		      && rcvr->failed_keys == rcvr->max_failed_keys)
+-		    return -1;
+-		  if ((flags & GDBM_RCVR_MAX_FAILURES)
+-		      && (rcvr->failed_buckets + rcvr->failed_keys) == rcvr->max_failures)
+-		    return -1;
+-		  continue;
+-		}
+-
+-	      key.dptr   = dptr;
+-	      key.dsize  = dbf->bucket->h_table[i].key_size;
+-
+-	      data.dptr  = dptr + key.dsize;
+-	      data.dsize = dbf->bucket->h_table[i].data_size;
+-	    
+-	      if (gdbm_store (new_dbf, key, data, GDBM_INSERT) != 0)
+-		{
+-		  switch (gdbm_last_errno (new_dbf))
+-		    {
+-		    case GDBM_CANNOT_REPLACE:
+-		      rcvr->duplicate_keys++;
+-		      if (flags & GDBM_RCVR_ERRFUN)
+-			rcvr->errfun (rcvr->data,
+-		          _("ignoring duplicate key %d:%d (%lu:%d)"),
+-			  bucket_dir, i,
+-			  (unsigned long) dbf->bucket->h_table[i].data_pointer,
+-			  dbf->bucket->h_table[i].key_size
+-				      + dbf->bucket->h_table[i].data_size);
+-		      break;
+-		      
+-		    default:
+-		      if (flags & GDBM_RCVR_ERRFUN)
+-			rcvr->errfun (rcvr->data,
+-			  _("fatal: can't store element %d:%d (%lu:%d): %s"),
+-			  bucket_dir, i,
+-			  (unsigned long) dbf->bucket->h_table[i].data_pointer,
+-			  dbf->bucket->h_table[i].key_size
+-				    + dbf->bucket->h_table[i].data_size,
+-			  gdbm_db_strerror (new_dbf));
+-		      return -1;
+-		    }
+-		}	
+-	    }
+-	}
+-    }
+-  
+-  return 0;
+-}
+-
+-int
+-gdbm_recover (GDBM_FILE dbf, gdbm_recovery *rcvr, int flags)
+-{ 
+-  GDBM_FILE new_dbf;	     /* The new file. */
+-  char *new_name;	     /* A temporary name. */
+-  size_t len;
+-  int fd;
+-  int rc;
+-  gdbm_recovery rs;
+-  
+-  /* Readers can not reorganize! */
+-  if (dbf->read_write == GDBM_READER)
+-    {
+-      GDBM_SET_ERRNO (dbf, GDBM_READER_CANT_REORGANIZE, dbf->need_recovery);
+-      return -1;
+-    }
+-
+-  /* Initialize gdbm_recovery structure */
+-  if (!rcvr)
+-    {
+-      rcvr  = &rs;
+-      flags = 0;
+-    }
+-  rcvr->recovered_keys = 0;
+-  rcvr->recovered_buckets = 0;
+-  rcvr->failed_keys = 0;
+-  rcvr->failed_buckets = 0;
+-  rcvr->duplicate_keys = 0;
+-  rcvr->backup_name = NULL;
+-
+-  rc = 0;
+-  if ((flags & GDBM_RCVR_FORCE) || check_db (dbf))
+-    {
+-      gdbm_clear_error (dbf);
+-      len = strlen (dbf->name);
+-      new_name = malloc (len + sizeof (TMPSUF));
+-      if (!new_name)
+-	{
+-	  GDBM_SET_ERRNO (NULL, GDBM_MALLOC_ERROR, FALSE);
+-	  return -1;
+-	}
+-      strcat (strcpy (new_name, dbf->name), TMPSUF);
+-  
+-      fd = mkstemp (new_name);
+-      if (fd == -1)
+-	{
+-	  GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
+-	  free (new_name);
+-	  return -1;
+-	}
+-  
+-      new_dbf = gdbm_fd_open (fd, new_name, dbf->header->block_size,
+-			      GDBM_WRCREAT
+-			      | (dbf->cloexec ? GDBM_CLOEXEC : 0)
+-			      | (dbf->xheader ? GDBM_NUMSYNC : 0)
+-			      | GDBM_CLOERROR, dbf->fatal_err);
+-  
+-      SAVE_ERRNO (free (new_name));
+-  
+-      if (new_dbf == NULL)
+-	{
+-	  GDBM_SET_ERRNO (NULL, GDBM_REORGANIZE_FAILED, FALSE);
+-	  return -1;
+-	}
+-
+-      rc = run_recovery (dbf, new_dbf, rcvr, flags);
++   #include "autoconf.h"
++   #include "gdbmdefs.h"
++   
++   #define TMPSUF ".XXXXXX"
++   
++   #if !HAVE_RENAME
++   #if defined(_WIN32)
++   static int
++   _gdbm_rename (char *old_name, char *new_name)
++   {
++     if (!MoveFileEx (old_name, new_name, MOVEFILE_REPLACE_EXISTING))
++       return -1;
++   
++     return 0;
++   }
++   #define rename _gdbm_rename
++   #endif
++   #endif
++   
++   int
++   gdbm_copy_meta (GDBM_FILE dst, GDBM_FILE src)
++   {
++     struct stat st;
++   
++     if (fstat (src->desc, &st))
++       {
++         GDBM_SET_ERRNO (src, GDBM_FILE_STAT_ERROR, src->need_recovery);
++         return -1;
++       }
++   #if HAVE_FCHOWN
++     if (fchown (dst->desc, st.st_uid, st.st_gid))
++       {
++         GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_OWNER, dst->need_recovery);
++         return -1;
++       }
++   #endif
++   #if HAVE_FCHMOD
++     if (fchmod (dst->desc, st.st_mode & 0777))
++       {
++         GDBM_SET_ERRNO (dst, GDBM_ERR_FILE_MODE, dst->need_recovery);
++         return -1;
++       }
++   #endif
++     return 0;
++   }
++   
++   static char *
++   backup_name (char const *name)
++   {
++     char *buf;
++     size_t len;
++     size_t suf_pos;
++     size_t suf_len;
++     
++   #define INITIAL_SUFFIX ".~1~"
++     
++     len = strlen (name) + sizeof (INITIAL_SUFFIX);
++     buf = malloc (len);
++     if (!buf)
++       return NULL;
++     strcpy (buf, name);
++     suf_pos = strlen (buf) + 2; 
++     suf_len = 1;
++     strcat (buf, INITIAL_SUFFIX);
++   
++     while (access (buf, F_OK) == 0)
++       {
++         size_t i = suf_len;
++         while (buf[suf_pos + i - 1] == '9')
++     {
++       buf[suf_pos + i - 1] = '0';
++       i--;
++       if (i == 0)
++         {
++           char *p = realloc (buf, ++len);
++           if (!p)
++       {
++         SAVE_ERRNO (free (buf));
++         return NULL;
++       }
++           memmove (p + suf_pos + 1, p + suf_pos, suf_len + 2);
++           buf = p;
++           suf_len++;
++           i++;
++         }
++     }
++         ++buf[suf_pos + i - 1];
++       }
++     return buf;
++   }  
++   
++   static int
++   _gdbm_finish_transfer (GDBM_FILE dbf, GDBM_FILE new_dbf,
++              gdbm_recovery *rcvr, int flags)
++   {
++     /* Write everything. */
++     if (_gdbm_end_update (new_dbf))
++       {
++         gdbm_close (new_dbf);
++         return -1;
++       }
++     gdbm_sync (new_dbf);
++   
++     if (gdbm_copy_meta (new_dbf, dbf))
++       {
++         gdbm_close (new_dbf);
++         return -1;
++       }
++     
++   #if HAVE_MMAP
++     _gdbm_mapped_unmap (dbf);
++   #endif
++   
++     if (flags & GDBM_RCVR_BACKUP)
++       {
++         char *bkname = backup_name (dbf->name);
++         if (!bkname)
++     {
++       SAVE_ERRNO (gdbm_close (new_dbf));
++       GDBM_SET_ERRNO (NULL, GDBM_BACKUP_FAILED, FALSE);
++       return -1;
++     }
++         if (rename (dbf->name, bkname) != 0)
++     {
++       SAVE_ERRNO (gdbm_close (new_dbf); free (bkname));
++       GDBM_SET_ERRNO (NULL, GDBM_BACKUP_FAILED, FALSE);
++       return -1;
++     }
++         rcvr->backup_name = bkname;
++       }
++   
++     /* Restore cache settings */
++     if (!dbf->cache_auto)
++       _gdbm_cache_init (new_dbf, dbf->cache_size);
++     
++     /* Move the new file to old name. */
++   #ifdef _WIN32
++     close (new_dbf->desc);
++   
++     if (dbf->file_locking)
++       {
++         _gdbm_unlock_file (dbf);
++       }
++     close (dbf->desc);
++   #endif
++     if (rename (new_dbf->name, dbf->name) != 0)
++       {
++         GDBM_SET_ERRNO (NULL, GDBM_REORGANIZE_FAILED, FALSE);
++   #ifdef _WIN32
++         dbf->desc = open (dbf->name, O_RDWR|O_BINARY, 0);
++         new_dbf->desc = open (new_dbf->name, O_RDWR|O_BINARY, 0);
++   #endif
++         gdbm_close (new_dbf);
++         return -1;
++       }
++   
++     /* Fix up DBF to have the correct information for the new file. */
++   #ifdef _WIN32
++     new_dbf->desc = open (dbf->name, O_RDWR|O_BINARY, 0);
++   #else
++     if (dbf->file_locking)
++       _gdbm_unlock_file (dbf);
++     close (dbf->desc);
++   #endif
++     free (dbf->header);
++     free (dbf->dir);
++   
++     _gdbm_cache_flush (dbf);
++     _gdbm_cache_free (dbf);
++   
++     dbf->lock_type         = new_dbf->lock_type;
++     dbf->desc              = new_dbf->desc;
++     dbf->header            = new_dbf->header;
++     dbf->dir               = new_dbf->dir;
++     dbf->bucket            = new_dbf->bucket;
++     dbf->bucket_dir        = new_dbf->bucket_dir;
++   
++     dbf->avail             = new_dbf->avail;
++     dbf->avail_size        = new_dbf->avail_size;
++     dbf->xheader           = new_dbf->xheader;
++   
++     dbf->cache_bits        = new_dbf->cache_bits;  
++     dbf->cache_size        = new_dbf->cache_size;  
++     dbf->cache_num         = new_dbf->cache_num;   
++     dbf->cache             = new_dbf->cache;   
++     dbf->cache_mru         = new_dbf->cache_mru;   
++     dbf->cache_lru         = new_dbf->cache_lru;   
++     dbf->cache_avail       = new_dbf->cache_avail;
++     
++     dbf->header_changed    = new_dbf->header_changed;
++     dbf->directory_changed = new_dbf->directory_changed;
++   
++     dbf->file_size = -1;
++     
++     dbf->mapped_size_max   = new_dbf->mapped_size_max;    
++     dbf->mapped_region	 = new_dbf->mapped_region;      
++     dbf->mapped_size	 = new_dbf->mapped_size;        
++     dbf->mapped_pos	 = new_dbf->mapped_pos;         
++     dbf->mapped_off	 = new_dbf->mapped_off;         
++     dbf->mmap_preread      = new_dbf->mmap_preread;        
++       
++     free (new_dbf->name);
++     free (new_dbf);
+       
+-      if (rc == 0)
+-	rc = _gdbm_finish_transfer (dbf, new_dbf, rcvr, flags);
+-      else
+-	gdbm_close (new_dbf);
+-    }
+-
+-  if (rc == 0)
+-    {
+-      gdbm_clear_error (dbf);
+-      dbf->need_recovery = FALSE;
+-    }
+-
+-  return rc;
+-}
++     /* Make sure the new database is all on disk. */
++     gdbm_file_sync (dbf);
++   
++     /* Force the right stuff for a correct bucket cache. */
++     return _gdbm_get_bucket (dbf, 0);
++   }
++   
++   int
++   _gdbm_next_bucket_dir (GDBM_FILE dbf, int bucket_dir)
++   {
++     int dir_count = GDBM_DIR_COUNT (dbf);
++     if (bucket_dir < 0 || bucket_dir >= dir_count)
++       bucket_dir = dir_count;
++     else
++       {
++         off_t cur = dbf->dir[bucket_dir];
++         while (++bucket_dir < dir_count && cur == dbf->dir[bucket_dir])
++     ;
++       }
++     return bucket_dir;
++   }
++   
++   static int
++   check_db (GDBM_FILE dbf)
++   {
++     int bucket_dir, i;
++     int nbuckets = GDBM_DIR_COUNT (dbf);
++   
++     if (_gdbm_validate_header (dbf))
++       return 1;
++     for (bucket_dir = 0; bucket_dir < nbuckets;
++          bucket_dir = _gdbm_next_bucket_dir (dbf, bucket_dir))
++       {      
++         if (_gdbm_get_bucket (dbf, bucket_dir))
++     return 1;
++         else
++     {
++       if (dbf->bucket->count < 0
++           || dbf->bucket->count > dbf->header->bucket_elems)
++         return 1;
++       for (i = 0; i < dbf->header->bucket_elems; i++)
++         {
++           char *dptr;
++           datum key;
++           int hashval, bucket, off;
++   
++           if (dbf->bucket->h_table[i].hash_value == -1)
++       continue;
++           dptr = _gdbm_read_entry (dbf, i);
++           if (!dptr)
++       return 1;
++           
++           key.dptr   = dptr;
++           key.dsize  = dbf->bucket->h_table[i].key_size;
++   
++           if (memcmp (dbf->bucket->h_table[i].key_start, key.dptr,
++           (SMALL < key.dsize ? SMALL : key.dsize)))
++       return 1;
++           
++           _gdbm_hash_key (dbf, key, &hashval, &bucket, &off);
++           if (bucket >= nbuckets)
++       return 1;
++           if (hashval != dbf->bucket->h_table[i].hash_value)
++       return 1;
++           if (dbf->dir[bucket] != dbf->dir[bucket_dir])
++       return 1;
++         }
++     }
++       }
++     return 0;
++   }
++   
++   static int
++   run_recovery (GDBM_FILE dbf, GDBM_FILE new_dbf, gdbm_recovery *rcvr, int flags)
++   {
++     int bucket_dir, i;
++     int nbuckets = GDBM_DIR_COUNT (dbf);
++   
++     for (bucket_dir = 0; bucket_dir < nbuckets;
++          bucket_dir = _gdbm_next_bucket_dir (dbf, bucket_dir))
++       {
++         
++         if (_gdbm_get_bucket (dbf, bucket_dir))
++     {
++       if (flags & GDBM_RCVR_ERRFUN)
++         rcvr->errfun (rcvr->data, _("can't read bucket #%d: %s"),
++           bucket_dir,
++           gdbm_db_strerror (dbf));
++       rcvr->failed_buckets++;
++       if ((flags & GDBM_RCVR_MAX_FAILED_BUCKETS)
++           && rcvr->failed_buckets == rcvr->max_failed_buckets)
++         return -1;
++       if ((flags & GDBM_RCVR_MAX_FAILURES)
++           && (rcvr->failed_buckets + rcvr->failed_keys) == rcvr->max_failures)
++         return -1;
++     }
++         else
++     {
++       rcvr->recovered_buckets++;
++       for (i = 0; i < dbf->header->bucket_elems; i++)
++         {
++           char *dptr;
++           datum key, data;
++         
++           if (dbf->bucket->h_table[i].hash_value == -1)
++       continue;
++           dptr = _gdbm_read_entry (dbf, i);
++           if (dptr)
++       rcvr->recovered_keys++;
++           else
++       {
++         if (flags & GDBM_RCVR_ERRFUN)
++           rcvr->errfun (rcvr->data,
++             _("can't read key pair %d:%d (%lu:%d): %s"),
++             bucket_dir, i,
++             (unsigned long) dbf->bucket->h_table[i].data_pointer,
++             dbf->bucket->h_table[i].key_size
++               + dbf->bucket->h_table[i].data_size,
++             gdbm_db_strerror (dbf));
++         rcvr->failed_keys++;
++         if ((flags & GDBM_RCVR_MAX_FAILED_KEYS)
++             && rcvr->failed_keys == rcvr->max_failed_keys)
++           return -1;
++         if ((flags & GDBM_RCVR_MAX_FAILURES)
++             && (rcvr->failed_buckets + rcvr->failed_keys) == rcvr->max_failures)
++           return -1;
++         continue;
++       }
++   
++           key.dptr   = dptr;
++           key.dsize  = dbf->bucket->h_table[i].key_size;
++   
++           data.dptr  = dptr + key.dsize;
++           data.dsize = dbf->bucket->h_table[i].data_size;
++         
++           if (gdbm_store (new_dbf, key, data, GDBM_INSERT) != 0)
++       {
++         switch (gdbm_last_errno (new_dbf))
++           {
++           case GDBM_CANNOT_REPLACE:
++             rcvr->duplicate_keys++;
++             if (flags & GDBM_RCVR_ERRFUN)
++         rcvr->errfun (rcvr->data,
++                 _("ignoring duplicate key %d:%d (%lu:%d)"),
++           bucket_dir, i,
++           (unsigned long) dbf->bucket->h_table[i].data_pointer,
++           dbf->bucket->h_table[i].key_size
++                 + dbf->bucket->h_table[i].data_size);
++             break;
++             
++           default:
++             if (flags & GDBM_RCVR_ERRFUN)
++         rcvr->errfun (rcvr->data,
++           _("fatal: can't store element %d:%d (%lu:%d): %s"),
++           bucket_dir, i,
++           (unsigned long) dbf->bucket->h_table[i].data_pointer,
++           dbf->bucket->h_table[i].key_size
++               + dbf->bucket->h_table[i].data_size,
++           gdbm_db_strerror (new_dbf));
++             return -1;
++           }
++       }	
++         }
++     }
++       }
++     
++     return 0;
++   }
++   
++   int
++   gdbm_recover (GDBM_FILE dbf, gdbm_recovery *rcvr, int flags)
++   { 
++     GDBM_FILE new_dbf;	     /* The new file. */
++     char *new_name;	     /* A temporary name. */
++     size_t len;
++     int fd;
++     int rc;
++     gdbm_recovery rs;
++     
++     /* Readers can not reorganize! */
++     if (dbf->read_write == GDBM_READER)
++       {
++         GDBM_SET_ERRNO (dbf, GDBM_READER_CANT_REORGANIZE, dbf->need_recovery);
++         return -1;
++       }
++   
++     /* Initialize gdbm_recovery structure */
++     if (!rcvr)
++       {
++         rcvr  = &rs;
++         flags = 0;
++       }
++     rcvr->recovered_keys = 0;
++     rcvr->recovered_buckets = 0;
++     rcvr->failed_keys = 0;
++     rcvr->failed_buckets = 0;
++     rcvr->duplicate_keys = 0;
++     rcvr->backup_name = NULL;
++   
++     rc = 0;
++     if ((flags & GDBM_RCVR_FORCE) || check_db (dbf))
++       {
++         gdbm_clear_error (dbf);
++         len = strlen (dbf->name);
++         new_name = malloc (len + sizeof (TMPSUF));
++         if (!new_name)
++     {
++       GDBM_SET_ERRNO (NULL, GDBM_MALLOC_ERROR, FALSE);
++       return -1;
++     }
++         strcat (strcpy (new_name, dbf->name), TMPSUF);
++     
++         fd = mkstemp (new_name);
++         if (fd == -1)
++     {
++       GDBM_SET_ERRNO (NULL, GDBM_FILE_OPEN_ERROR, FALSE);
++       free (new_name);
++       return -1;
++     }
++     
++         new_dbf = gdbm_fd_open (fd, new_name, dbf->header->block_size,
++               GDBM_WRCREAT
++               | (dbf->cloexec ? GDBM_CLOEXEC : 0)
++               | (dbf->xheader ? GDBM_NUMSYNC : 0)
++               | GDBM_CLOERROR, dbf->fatal_err);
++     
++         SAVE_ERRNO (free (new_name));
++     
++         if (new_dbf == NULL)
++     {
++       GDBM_SET_ERRNO (NULL, GDBM_REORGANIZE_FAILED, FALSE);
++       return -1;
++     }
++   
++         rc = run_recovery (dbf, new_dbf, rcvr, flags);
++         
++         if (rc == 0)
++     rc = _gdbm_finish_transfer (dbf, new_dbf, rcvr, flags);
++         else
++     gdbm_close (new_dbf);
++       }
++   
++     if (rc == 0)
++       {
++         gdbm_clear_error (dbf);
++         dbf->need_recovery = FALSE;
++       }
++   
++     return rc;
++   }
++   
+\ No newline at end of file
+diff --git a/src/systems.h b/src/systems.h
+index dd2ce1c..bef4847 100644
 --- a/src/systems.h
 +++ b/src/systems.h
 @@ -17,6 +17,11 @@
@@ -717,32 +1792,8 @@ Signed-off-by: Li Wang <li.wang@...>
 +#ifdef _WIN32
 +extern int flock(int fd, int oper);
 +#endif
---- a/tools/util.c
-+++ b/tools/util.c
-@@ -15,7 +15,6 @@
-    along with GDBM. If not, see <http://www.gnu.org/licenses/>.    */
- 
- #include "gdbmtool.h"
--#include <pwd.h>
- 
- char *
- mkfilename (const char *dir, const char *file, const char *suf)
-@@ -44,6 +43,7 @@ mkfilename (const char *dir, const char
- char *
- tildexpand (char *s)
- {
-+#if 0
-   if (s[0] == '~')
-     {
-       char *p = s + 1;
-@@ -64,6 +64,7 @@ tildexpand (char *s)
-       if (pw)
- 	return mkfilename (pw->pw_dir, p + len + 1, NULL);
-     }
-+#endif
-   return estrdup (s);
- }
- 
+diff --git a/tests/dtdel.c b/tests/dtdel.c
+index e2ac538..766e2dc 100644
 --- a/tests/dtdel.c
 +++ b/tests/dtdel.c
 @@ -16,6 +16,7 @@
@@ -767,6 +1818,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/dtdump.c b/tests/dtdump.c
+index bb25348..9211a1a 100644
 --- a/tests/dtdump.c
 +++ b/tests/dtdump.c
 @@ -16,10 +16,13 @@
@@ -797,6 +1850,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/dtfetch.c b/tests/dtfetch.c
+index bad7df4..3eabe70 100644
 --- a/tests/dtfetch.c
 +++ b/tests/dtfetch.c
 @@ -16,6 +16,7 @@
@@ -821,6 +1876,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/dtload.c b/tests/dtload.c
+index f96b108..28d8bf1 100644
 --- a/tests/dtload.c
 +++ b/tests/dtload.c
 @@ -16,6 +16,7 @@
@@ -846,6 +1903,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/gtdel.c b/tests/gtdel.c
+index 301e761..7b321b5 100644
 --- a/tests/gtdel.c
 +++ b/tests/gtdel.c
 @@ -16,6 +16,7 @@
@@ -870,16 +1929,18 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/gtdump.c b/tests/gtdump.c
+index b2dd3c4..fcdf9be 100644
 --- a/tests/gtdump.c
 +++ b/tests/gtdump.c
-@@ -17,6 +17,7 @@
+@@ -16,6 +16,7 @@
+ */
  #include "autoconf.h"
  #include <stdio.h>
- #include <stdlib.h>
 +#include <fcntl.h>
+ #include <stdlib.h>
  #include <string.h>
  #include <errno.h>
- #include "gdbm.h"
 @@ -32,7 +33,12 @@ main (int argc, char **argv)
    int flags = 0;
    GDBM_FILE dbf;
@@ -894,6 +1955,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/gtfetch.c b/tests/gtfetch.c
+index 28ad48c..333e257 100644
 --- a/tests/gtfetch.c
 +++ b/tests/gtfetch.c
 @@ -16,6 +16,7 @@
@@ -918,6 +1981,8 @@ Signed-off-by: Li Wang <li.wang@...>
    while (--argc)
      {
        char *arg = *++argv;
+diff --git a/tests/gtload.c b/tests/gtload.c
+index 1fcafb2..374b618 100644
 --- a/tests/gtload.c
 +++ b/tests/gtload.c
 @@ -16,6 +16,7 @@
@@ -928,18 +1993,20 @@ Signed-off-by: Li Wang <li.wang@...>
  #include <stdlib.h>
  #include <stdarg.h>
  #include <string.h>
-@@ -102,6 +103,11 @@ main (int argc, char **argv)
+@@ -102,7 +103,12 @@ main (int argc, char **argv)
  #ifdef GDBM_DEBUG_ENABLE
    gdbm_debug_printer = debug_printer;
  #endif
+-  
 +
 +#ifdef _WIN32
 +  _setmode(_fileno(stdin), O_BINARY);
 +  _setmode(_fileno(stdout), O_BINARY);
 +#endif
-   
++
    while (--argc)
      {
+       char *arg = *++argv;
 @@ -203,7 +209,7 @@ main (int argc, char **argv)
    dbf = gdbm_open (dbname, block_size, mode|flags, 00664, NULL);
    if (!dbf)
@@ -949,9 +2016,11 @@ Signed-off-by: Li Wang <li.wang@...>
        exit (1);
      }
  
+diff --git a/tests/gtopt.c b/tests/gtopt.c
+index 864750f..47ccabe 100644
 --- a/tests/gtopt.c
 +++ b/tests/gtopt.c
-@@ -178,7 +178,11 @@ init_maxmapsize (void *valptr, int valsi
+@@ -178,7 +178,11 @@ init_maxmapsize (void *valptr, int valsize)
  int
  test_maxmapsize (void *valptr)
  {
@@ -959,7 +2028,7 @@ Signed-off-by: Li Wang <li.wang@...>
    size_t page_size = sysconf (_SC_PAGESIZE);
 +#else
 +  size_t page_size = 4096;
-+#endif
+++#endif
    size_t expected_size = ((mapped_size_max + page_size - 1) / page_size) *
  	                          page_size;
    return (*(size_t*) valptr == expected_size) ? RES_PASS : RES_FAIL;
@@ -976,6 +2045,8 @@ Signed-off-by: Li Wang <li.wang@...>
    progname = canonical_progname (argv[0]);
    while (--argc)
      {
+diff --git a/tests/gtver.c b/tests/gtver.c
+index f673393..f056547 100644
 --- a/tests/gtver.c
 +++ b/tests/gtver.c
 @@ -17,6 +17,7 @@
@@ -986,17 +2057,18 @@ Signed-off-by: Li Wang <li.wang@...>
  #include <string.h>
  #include "gdbm.h"
  #include "progname.h"
-@@ -31,6 +32,10 @@ main (int argc, char **argv)
+@@ -30,6 +31,9 @@ main (int argc, char **argv)
+ {
    const char *progname = canonical_progname (argv[0]);
    int library = 0;
- 
 +#ifdef _WIN32
 +  _setmode(_fileno(stdout), O_BINARY);
 +#endif
-+
+ 
    if (argc == 1)
      {
-       printf ("%s\n", gdbm_version);
+diff --git a/tests/num2word.c b/tests/num2word.c
+index e4d451b..1c5b1f5 100644
 --- a/tests/num2word.c
 +++ b/tests/num2word.c
 @@ -17,6 +17,7 @@
@@ -1031,17 +2103,660 @@ Signed-off-by: Li Wang <li.wang@...>
  	  print_number (n);
  	}
      }
---- a/src/gdbmsync.c
-+++ b/src/gdbmsync.c
-@@ -440,6 +440,8 @@ gdbm_file_sync (GDBM_FILE dbf)
-       GDBM_SET_ERRNO (dbf, GDBM_FILE_SYNC_ERROR, TRUE);
-       r = 1;
-     }
-+#elif _WIN32
-+  FlushFileBuffers(dbf);
- #else
-   sync ();
-   sync ();
+diff --git a/tools/gdbm_load.c b/tools/gdbm_load.c
+index 78ab6a8..8b70a5c 100644
+--- a/tools/gdbm_load.c
++++ b/tools/gdbm_load.c
+@@ -14,325 +14,325 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
+ 
+-# include "autoconf.h"
+-# include "gdbm.h"
+-# include "gdbmapp.h"
+-# include "gdbmdefs.h"
+-# include <pwd.h>
+-# include <grp.h>
+-
+-int replace = 0;
+-int meta_mask = 0;
+-int no_meta_option;
+-
+-int mode;
+-uid_t owner_uid;
+-gid_t owner_gid;
+-
+-char *parseopt_program_doc = N_("load a GDBM database from a file");
+-char *parseopt_program_args = N_("FILE [DB_FILE]");
+-struct gdbm_option optab[] = {
+-  { 'r', "replace", NULL, N_("replace records in the existing database (needs -U)") },
+-  { 'm', "mode", N_("MODE"), N_("set file mode") },
+-  { 'U', "update", NULL, N_("update the existing database") },
+-  { 'u', "user", N_("NAME|UID[:NAME|GID]"), N_("set file owner") },
+-  { 'n', "no-meta", NULL, N_("do not attempt to set file meta-data") },
+-  { 'M', "mmap", NULL, N_("use memory mapping") },
+-  { 'c', "cache-size", N_("NUM"), N_("set the cache size") },
+-  { 'b', "block-size", N_("NUM"), N_("set the block size") },
+-  { 0 }
+-};
+-
+-static int
+-set_meta_info (GDBM_FILE dbf)
+-{
+-  if (meta_mask)
+-    {
+-      int fd = gdbm_fdesc (dbf);
+-
+-      if (meta_mask & GDBM_META_MASK_OWNER)
+-	{
+-	  if (fchown (fd, owner_uid, owner_gid))
+-	    {
+-	      GDBM_SET_ERRNO (dbf, GDBM_ERR_FILE_OWNER, FALSE);
+-	      return 1;
+-	    }
+-	}
+-      if ((meta_mask & GDBM_META_MASK_MODE) && fchmod (fd, mode))
+-	{
+-	  GDBM_SET_ERRNO (dbf, GDBM_ERR_FILE_OWNER, FALSE);
+-	  return 1;
+-	}
+-    }
+-  return 0;
+-}
+-
+-static int
+-get_int (const char *arg)
+-{
+-  char *p;
+-  long n;
+- 
+-  errno = 0;
+-  n = strtol (arg, &p, 0);
+-  if (*p)
+-    {
+-      error (_("invalid number: %s"), arg);
+-      exit (EXIT_USAGE);
+-    }
+-  if (errno)
+-    {
+-      error (_("invalid number: %s: %s"), arg, strerror (errno));
+-      exit (EXIT_USAGE);
+-    }
+-  return n;
+-}
+-
+-int
+-main (int argc, char **argv)
+-{
+-  GDBM_FILE dbf = NULL;
+-  int rc, opt;
+-  char *dbname, *filename;
+-  FILE *fp;
+-  unsigned long err_line, n;
+-  char *end;
+-  int oflags = GDBM_NEWDB|GDBM_NOMMAP;
+-  int cache_size = 0;
+-  int block_size = 0;
+-  
+-#ifdef HAVE_SETLOCALE
+-  setlocale (LC_ALL, "");
+-#endif
+-  bindtextdomain (PACKAGE, LOCALEDIR);
+-  textdomain (PACKAGE);
+-
+-  set_progname (argv[0]);
+-
+-  for (opt = parseopt_first (argc, argv, optab);
+-       opt != EOF;
+-       opt = parseopt_next ())
+-    {
+-    switch (opt)
+-      {
+-      case 'b':
+-	block_size = get_int (optarg);
+-	break;
++   # include "autoconf.h"
++   # include "gdbm.h"
++   # include "gdbmapp.h"
++   # include "gdbmdefs.h"
++   
++   int replace = 0;
++   int meta_mask = 0;
++   int no_meta_option;
++   
++   int mode;
++   
++   char *parseopt_program_doc = N_("load a GDBM database from a file");
++   char *parseopt_program_args = N_("FILE [DB_FILE]");
++   struct gdbm_option optab[] = {
++	 { 'r', "replace", NULL, N_("replace records in the existing database (needs -U)") },
++	 { 'm', "mode", N_("MODE"), N_("set file mode") },
++	 { 'U', "update", NULL, N_("update the existing database") },
++	 { 'n', "no-meta", NULL, N_("do not attempt to set file meta-data") },
++	 { 'M', "mmap", NULL, N_("use memory mapping") },
++	 { 'c', "cache-size", N_("NUM"), N_("set the cache size") },
++	 { 'b', "block-size", N_("NUM"), N_("set the block size") },
++	 { 0 }
++   };
++   
++   static int
++   set_meta_info (GDBM_FILE dbf)
++   {
++   #if 0
++	 if (meta_mask)
++	   {
++		 int fd = gdbm_fdesc (dbf);
++   
++		 if (meta_mask & GDBM_META_MASK_OWNER)
++	   {
++		 if (fchown (fd, owner_uid, owner_gid))
++		   {
++			 GDBM_SET_ERRNO (dbf, GDBM_ERR_FILE_OWNER, FALSE);
++			 return 1;
++		   }
++	   }
++		 if ((meta_mask & GDBM_META_MASK_MODE) && fchmod (fd, mode))
++	   {
++		 GDBM_SET_ERRNO (dbf, GDBM_ERR_FILE_OWNER, FALSE);
++		 return 1;
++	   }
++	   }
++   #endif
++	 return 0;
++   }
++   
++   static int
++   get_int (const char *arg)
++   {
++	 char *p;
++	 long n;
+ 	
+-      case 'c':
+-	cache_size = get_int (optarg);
+-	break;
+-
+-      case 'm':
+-	{
+-	  errno = 0;
+-	  n = strtoul (optarg, &end, 8);
+-	  if (*end == 0 && errno == 0)
+-	    {
+-	      mode = n & 0777;
+-	      meta_mask |= GDBM_META_MASK_MODE;
+-	    }
+-	  else
+-	    {
+-	      error ("%s", _("invalid octal number"));
+-	      exit (EXIT_USAGE);
+-	    }
+-	}
+-	break;
+-
+-      case 'U':
+-	oflags = (oflags & ~GDBM_OPENMASK) | GDBM_WRCREAT;
+-	break;
+-
+-      case 'u':
+-	{
+-	  size_t len;
+-	  struct passwd *pw;
+-	  int delim;
+-	  
+-	  len = strcspn (optarg, ".:");
+-	  if ((delim = optarg[len]) != 0)
+-	    optarg[len++] = 0;
+-	  pw = getpwnam (optarg);
+-	  if (pw)
+-	    owner_uid = pw->pw_uid;
+-	  else
+-	    {
+-	      errno = 0;
+-	      n = strtoul (optarg, &end, 10);
+-	      if (*end == 0 && errno == 0)
+-		owner_uid = n;
+-	      else
+-		{
+-		  error (_("invalid user name: %s"), optarg);
+-		  exit (EXIT_USAGE);
+-		}
+-	    }
+-	  
+-	  if (optarg[len])
+-	    {
+-	      char *grname = optarg + len;
+-	      struct group *gr = getgrnam (grname);
+-	      if (gr)
+-		owner_gid = gr->gr_gid;
+-	      else
+-		{
+-		  errno = 0;
+-		  n = strtoul (grname, &end, 10);
+-		  if (*end == 0 && errno == 0)
+-		    owner_gid = n;
+-		  else
+-		    {
+-		      error (_("invalid group name: %s"), grname);
+-		      exit (EXIT_USAGE);
+-		    }
+-		}
+-	    }
+-	  else if (delim)
+-	    {
+-	      if (!pw)
+-		{
+-		  pw = getpwuid (owner_uid);
+-		  if (!pw)
+-		    {
+-		      error (_("no such UID: %lu"), (unsigned long)owner_uid);
+-		      exit (EXIT_USAGE);
+-		    }
+-		}
+-	      owner_gid = pw->pw_gid;
+-	    }
+-	  else
+-	    {
+-	      owner_gid = getgid();
+-	    }
+-	  meta_mask |= GDBM_META_MASK_OWNER;
+-	}
+-	break;
+-	  
+-      case 'r':
+-	replace = 1;
+-	break;
+-
+-      case 'n':
+-	no_meta_option = 1;
+-	break;
+-
+-      case 'M':
+-	oflags &= ~GDBM_NOMMAP;
+-	break;
+-	
+-      default:
+-	error (_("unknown option"));
+-	exit (EXIT_USAGE);
+-      }
+-    }
+-
+-  argc -= optind;
+-  argv += optind;
+-  
+-  if (argc == 0)
+-    {
+-      parseopt_print_help ();
+-      exit (EXIT_OK);
+-    }
+-
+-  if (argc > 2)
+-    {
+-      error (_("too many arguments; try `%s -h' for more info"), progname);
+-      exit (EXIT_USAGE);
+-    }
+-
+-  if (replace && (oflags & GDBM_OPENMASK) != GDBM_WRCREAT)
+-    {
+-      error (_("-r is useless without -U"));
+-      exit (EXIT_USAGE);
+-    }
+-  
+-  filename = argv[0];
+-  if (argc == 2)
+-    dbname = argv[1];
+-  else if (oflags & GDBM_WRCREAT)
+-    {
+-      error (_("-U requires DB_FILE to be supplied"));
+-      exit (EXIT_USAGE);
+-    }
+-  else
+-    dbname = NULL;
+-
+-  if (strcmp (filename, "-") == 0)
+-    {
+-      filename = "<stdin>";
+-      fp = stdin;
+-    }
+-  else
+-    {
+-      fp = fopen (filename, "r");
+-      if (!fp)
+-	{
+-	  sys_perror (errno, _("cannot open %s"), filename);
+-	  exit (EXIT_FATAL);
+-	}
+-    }
+-  
+-  if (dbname)
+-    {
+-      dbf = gdbm_open (dbname, block_size, oflags, 0600, NULL);
+-      if (!dbf)
+-	{
+-	  gdbm_perror (_("gdbm_open failed"));
+-	  exit (EXIT_FATAL);
+-	}
+-
+-      if (cache_size &&
+-	  gdbm_setopt (dbf, GDBM_SETCACHESIZE, &cache_size, sizeof (int)) == -1)
+-	error (_("gdbm_setopt failed: %s"), gdbm_strerror (gdbm_errno));
+-    }
+-  
+-  rc = gdbm_load_from_file (&dbf, fp, replace,
+-			    no_meta_option ?
+-			      (GDBM_META_MASK_MODE | GDBM_META_MASK_OWNER) :
+-			      meta_mask,
+-			    &err_line);
+-  if (rc)
+-    {
+-      switch (gdbm_errno)
+-	{
+-	case GDBM_ERR_FILE_OWNER:
+-	case GDBM_ERR_FILE_MODE:
+-	  error (_("error restoring metadata: %s (%s)"),
+-		 gdbm_strerror (gdbm_errno), strerror (errno));
+-	  rc = EXIT_MILD;
+-	  break;
+-	  
+-	default:
+-	  if (err_line)
+-	    gdbm_perror ("%s:%lu", filename, err_line);
+-	  else
+-	    gdbm_perror (_("cannot load from %s"), filename);
+-	  rc = EXIT_FATAL;
+-	}
+-    }
+-
+-  if (dbf)
+-    {
+-      if (!no_meta_option && set_meta_info (dbf))
+-	{
+-	  error (_("error restoring metadata: %s (%s)"),
+-		 gdbm_strerror (gdbm_errno), strerror (errno));
+-	  rc = EXIT_MILD;
+-	}
+-      
+-      if (!dbname)
+-	{
+-	  if (gdbm_setopt (dbf, GDBM_GETDBNAME, &dbname, sizeof (dbname)))
+-	    gdbm_perror (_("gdbm_setopt failed"));
+-	  else
+-	    {
+-	      printf ("%s: created %s\n", progname, dbname);
+-	      free (dbname);
+-	    }
+-	}
+-      gdbm_close (dbf);
+-    }
+-  exit (rc);
+-}
++	 errno = 0;
++	 n = strtol (arg, &p, 0);
++	 if (*p)
++	   {
++		 error (_("invalid number: %s"), arg);
++		 exit (EXIT_USAGE);
++	   }
++	 if (errno)
++	   {
++		 error (_("invalid number: %s: %s"), arg, strerror (errno));
++		 exit (EXIT_USAGE);
++	   }
++	 return n;
++   }
++   
++   int
++   main (int argc, char **argv)
++   {
++	 GDBM_FILE dbf = NULL;
++	 int rc, opt;
++	 char *dbname, *filename;
++	 FILE *fp;
++	 unsigned long err_line, n;
++	 char *end;
++	 int oflags = GDBM_NEWDB|GDBM_NOMMAP;
++	 int cache_size = 0;
++	 int block_size = 0;
++	 
++   #ifdef HAVE_SETLOCALE
++	 setlocale (LC_ALL, "");
++   #endif
++	 bindtextdomain (PACKAGE, LOCALEDIR);
++	 textdomain (PACKAGE);
++   
++	 set_progname (argv[0]);
++   
++	 for (opt = parseopt_first (argc, argv, optab);
++		  opt != EOF;
++		  opt = parseopt_next ())
++	   {
++	   switch (opt)
++		 {
++		 case 'b':
++	   block_size = get_int (optarg);
++	   break;
++	   
++		 case 'c':
++	   cache_size = get_int (optarg);
++	   break;
++   
++		 case 'm':
++	   {
++		 errno = 0;
++		 n = strtoul (optarg, &end, 8);
++		 if (*end == 0 && errno == 0)
++		   {
++			 mode = n & 0777;
++			 meta_mask |= GDBM_META_MASK_MODE;
++		   }
++		 else
++		   {
++			 error ("%s", _("invalid octal number"));
++			 exit (EXIT_USAGE);
++		   }
++	   }
++	   break;
++   
++		 case 'U':
++	   oflags = (oflags & ~GDBM_OPENMASK) | GDBM_WRCREAT;
++	   break;
++   
++   #if 0
++		 case 'u':
++	   {
++		 size_t len;
++		 struct passwd *pw;
++		 int delim;
++		 
++		 len = strcspn (optarg, ".:");
++		 if ((delim = optarg[len]) != 0)
++		   optarg[len++] = 0;
++		 pw = getpwnam (optarg);
++		 if (pw)
++		   owner_uid = pw->pw_uid;
++		 else
++		   {
++			 errno = 0;
++			 n = strtoul (optarg, &end, 10);
++			 if (*end == 0 && errno == 0)
++		   owner_uid = n;
++			 else
++		   {
++			 error (_("invalid user name: %s"), optarg);
++			 exit (EXIT_USAGE);
++		   }
++		   }
++		 
++		 if (optarg[len])
++		   {
++			 char *grname = optarg + len;
++			 struct group *gr = getgrnam (grname);
++			 if (gr)
++		   owner_gid = gr->gr_gid;
++			 else
++		   {
++			 errno = 0;
++			 n = strtoul (grname, &end, 10);
++			 if (*end == 0 && errno == 0)
++			   owner_gid = n;
++			 else
++			   {
++				 error (_("invalid group name: %s"), grname);
++				 exit (EXIT_USAGE);
++			   }
++		   }
++		   }
++		 else if (delim)
++		   {
++			 if (!pw)
++		   {
++			 pw = getpwuid (owner_uid);
++			 if (!pw)
++			   {
++				 error (_("no such UID: %lu"), (unsigned long)owner_uid);
++				 exit (EXIT_USAGE);
++			   }
++		   }
++			 owner_gid = pw->pw_gid;
++		   }
++		 else
++		   {
++			 owner_gid = getgid();
++		   }
++		 meta_mask |= GDBM_META_MASK_OWNER;
++	   }
++	   break;
++   #endif
++		 
++		 case 'r':
++	   replace = 1;
++	   break;
++   
++		 case 'n':
++	   no_meta_option = 1;
++	   break;
++   
++		 case 'M':
++	   oflags &= ~GDBM_NOMMAP;
++	   break;
++	   
++		 default:
++	   error (_("unknown option"));
++	   exit (EXIT_USAGE);
++		 }
++	   }
++   
++	 argc -= optind;
++	 argv += optind;
++	 
++	 if (argc == 0)
++	   {
++		 parseopt_print_help ();
++		 exit (EXIT_OK);
++	   }
++   
++	 if (argc > 2)
++	   {
++		 error (_("too many arguments; try `%s -h' for more info"), progname);
++		 exit (EXIT_USAGE);
++	   }
++   
++	 if (replace && (oflags & GDBM_OPENMASK) != GDBM_WRCREAT)
++	   {
++		 error (_("-r is useless without -U"));
++		 exit (EXIT_USAGE);
++	   }
++	 
++	 filename = argv[0];
++	 if (argc == 2)
++	   dbname = argv[1];
++	 else if (oflags & GDBM_WRCREAT)
++	   {
++		 error (_("-U requires DB_FILE to be supplied"));
++		 exit (EXIT_USAGE);
++	   }
++	 else
++	   dbname = NULL;
++   
++	 if (strcmp (filename, "-") == 0)
++	   {
++		 filename = "<stdin>";
++		 fp = stdin;
++	   }
++	 else
++	   {
++		 fp = fopen (filename, "r");
++		 if (!fp)
++	   {
++		 sys_perror (errno, _("cannot open %s"), filename);
++		 exit (EXIT_FATAL);
++	   }
++	   }
++	 
++	 if (dbname)
++	   {
++		 dbf = gdbm_open (dbname, block_size, oflags, 0600, NULL);
++		 if (!dbf)
++	   {
++		 gdbm_perror (_("gdbm_open failed"));
++		 exit (EXIT_FATAL);
++	   }
++   
++		 if (cache_size &&
++		 gdbm_setopt (dbf, GDBM_SETCACHESIZE, &cache_size, sizeof (int)) == -1)
++	   error (_("gdbm_setopt failed: %s"), gdbm_strerror (gdbm_errno));
++	   }
++	 
++	 rc = gdbm_load_from_file (&dbf, fp, replace,
++				   no_meta_option ?
++					 (GDBM_META_MASK_MODE | GDBM_META_MASK_OWNER) :
++					 meta_mask,
++				   &err_line);
++	 if (rc)
++	   {
++		 switch (gdbm_errno)
++	   {
++	   case GDBM_ERR_FILE_OWNER:
++	   case GDBM_ERR_FILE_MODE:
++		 error (_("error restoring metadata: %s (%s)"),
++			gdbm_strerror (gdbm_errno), strerror (errno));
++		 rc = EXIT_MILD;
++		 break;
++		 
++	   default:
++		 if (err_line)
++		   gdbm_perror ("%s:%lu", filename, err_line);
++		 else
++		   gdbm_perror (_("cannot load from %s"), filename);
++		 rc = EXIT_FATAL;
++	   }
++	   }
++   
++	 if (dbf)
++	   {
++		 if (!no_meta_option && set_meta_info (dbf))
++	   {
++		 error (_("error restoring metadata: %s (%s)"),
++			gdbm_strerror (gdbm_errno), strerror (errno));
++		 rc = EXIT_MILD;
++	   }
++		 
++		 if (!dbname)
++	   {
++		 if (gdbm_setopt (dbf, GDBM_GETDBNAME, &dbname, sizeof (dbname)))
++		   gdbm_perror (_("gdbm_setopt failed"));
++		 else
++		   {
++			 printf ("%s: created %s\n", progname, dbname);
++			 free (dbname);
++		   }
++	   }
++		 gdbm_close (dbf);
++	   }
++	 exit (rc);
++   }
++   
+\ No newline at end of file
+diff --git a/tools/gdbmshell.c b/tools/gdbmshell.c
+index 1f61b5b..0a84aec 100644
 --- a/tools/gdbmshell.c
 +++ b/tools/gdbmshell.c
 @@ -21,12 +21,7 @@
@@ -1057,7 +2772,7 @@ Signed-off-by: Li Wang <li.wang@...>
  #include <stdarg.h>
  #ifdef HAVE_LOCALE_H
  # include <locale.h>
-@@ -1113,6 +1108,7 @@ struct snapshot_status_info
+@@ -1144,6 +1139,7 @@ struct snapshot_status_info
  static char *
  decode_mode (mode_t mode, char *buf)
  {
@@ -1065,7 +2780,7 @@ Signed-off-by: Li Wang <li.wang@...>
    char *s = buf;
    *s++ = mode & S_IRUSR ? 'r' : '-';
    *s++ = mode & S_IWUSR ? 'w' : '-';
-@@ -1130,6 +1126,7 @@ decode_mode (mode_t mode, char *buf)
+@@ -1161,6 +1157,7 @@ decode_mode (mode_t mode, char *buf)
  	       ? (mode & S_IXOTH ? 't' : 'T')
  	       : (mode & S_IXOTH ? 'x' : '-'));
    *s = '\0';
@@ -1073,7 +2788,7 @@ Signed-off-by: Li Wang <li.wang@...>
    return buf;
  }
  
-@@ -1744,6 +1741,9 @@ static int
+@@ -1780,6 +1777,9 @@ static int
  shell_handler (struct command_param *param,
  	       struct command_environ *cenv GDBM_ARG_UNUSED)
  {
@@ -1083,15 +2798,15 @@ Signed-off-by: Li Wang <li.wang@...>
    char *argv[4];
    pid_t pid, rc;
    int status;
-@@ -1792,6 +1792,7 @@ shell_handler (struct command_param *par
+@@ -1828,6 +1828,7 @@ shell_handler (struct command_param *param,
  	terror (_("command terminated on signal %d"), WTERMSIG (status));
      }
    return rc;
 +#endif
  }
- 
+ 
  static int
-@@ -2893,11 +2894,13 @@ struct timing
+@@ -2934,11 +2935,13 @@ struct timing
  void
  timing_start (struct timing *t)
  {
@@ -1105,7 +2820,7 @@ Signed-off-by: Li Wang <li.wang@...>
  }
  
  static inline struct timeval
-@@ -2919,6 +2922,7 @@ timeval_sub (struct timeval a, struct ti
+@@ -2960,6 +2963,7 @@ timeval_sub (struct timeval a, struct timeval b)
  void
  timing_stop (struct timing *t)
  {	   
@@ -1113,7 +2828,7 @@ Signed-off-by: Li Wang <li.wang@...>
    struct rusage r;
    struct timeval now;
    
-@@ -2927,6 +2931,7 @@ timing_stop (struct timing *t)
+@@ -2968,6 +2972,7 @@ timing_stop (struct timing *t)
    t->real = timeval_sub (now, t->real);
    t->user = timeval_sub (r.ru_utime, t->user);
    t->sys = timeval_sub (r.ru_stime, t->sys);
@@ -1121,31 +2836,132 @@ Signed-off-by: Li Wang <li.wang@...>
  }
  
  static int
-@@ -3135,12 +3140,14 @@ gdbmshell_run (int (*init) (void *, inst
+@@ -3176,12 +3181,14 @@ gdbmshell_run (int (*init) (void *, instream_t *), void *data)
        rc = input_context_push (instream);
        if (rc == 0)
  	{
-+#ifndef _WIN32
++  #ifndef _WIN32
  	  struct sigaction act, old_act;
  	  
  	  act.sa_flags = 0;
  	  sigemptyset(&act.sa_mask);
  	  act.sa_handler = SIG_IGN;
  	  sigaction (SIGPIPE, &act, &old_act);
-+#endif
++  #endif
  	  /* Welcome message. */
  	  if (instream_interactive (instream) && !variable_is_true ("quiet"))
  	    printf (_("\nWelcome to the gdbm tool.  Type ? for help.\n\n"));
-@@ -3148,7 +3155,9 @@ gdbmshell_run (int (*init) (void *, inst
+@@ -3189,7 +3196,9 @@ gdbmshell_run (int (*init) (void *, instream_t *), void *data)
  	  input_context_drain ();
  	  yylex_destroy ();
  	  closedb ();
+-	  sigaction (SIGPIPE, &old_act, NULL);
 +#ifndef _WIN32
- 	  sigaction (SIGPIPE, &old_act, NULL);
++    sigaction (SIGPIPE, &old_act, NULL);
 +#endif
  	}
        else
  	instream_close (instream);
+diff --git a/tools/gdbmtool.c b/tools/gdbmtool.c
+index 7e793b4..7cbd9b7 100644
+--- a/tools/gdbmtool.c
++++ b/tools/gdbmtool.c
+@@ -18,10 +18,6 @@
+ #include <errno.h>
+ #include <ctype.h>
+ #include <signal.h>
+-#include <pwd.h>
+-#include <sys/ioctl.h>
+-#include <sys/wait.h>
+-#include <termios.h>
+ #include <stdarg.h>
+ #ifdef HAVE_LOCALE_H
+ # include <locale.h>
+@@ -36,6 +32,7 @@ source_rcfile (void)
+     {
+       istr = instream_file_create (GDBMTOOLRC);
+     }
++#if 0
+   else
+     {
+       char *fname;
+@@ -64,6 +61,7 @@ source_rcfile (void)
+ 	exit (EXIT_FATAL);
+       yyparse ();
+     }
++#endif
+ }
+ 
+ #if GDBM_DEBUG_ENABLE
+diff --git a/tools/mem.c b/tools/mem.c
+index ac3f4c6..8d055b0 100644
+--- a/tools/mem.c
++++ b/tools/mem.c
+@@ -14,7 +14,7 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
+ 
+-# include "autoconf.h"
++# include "../autoconf.h"
+ # include "gdbm.h"
+ # include "gdbmapp.h"
+ # include "gdbmdefs.h"
+diff --git a/tools/parseopt.c b/tools/parseopt.c
+index 2d646ff..f45cf53 100644
+--- a/tools/parseopt.c
++++ b/tools/parseopt.c
+@@ -14,7 +14,7 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
+ 
+-# include "autoconf.h"
++# include "../autoconf.h"
+ # include "gdbm.h"
+ # include "gdbmapp.h"
+ # include "gdbmdefs.h"
+diff --git a/tools/progname.c b/tools/progname.c
+index 235e713..1f04f91 100644
+--- a/tools/progname.c
++++ b/tools/progname.c
+@@ -14,7 +14,7 @@
+    You should have received a copy of the GNU General Public License
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.   */
+ 
+-# include "autoconf.h"
++# include "../autoconf.h"
+ # include "gdbm.h"
+ # include "gdbmapp.h"
+ # include <string.h>
+diff --git a/tools/util.c b/tools/util.c
+index f652fa7..d3460bb 100644
+--- a/tools/util.c
++++ b/tools/util.c
+@@ -15,7 +15,6 @@
+    along with GDBM. If not, see <http://www.gnu.org/licenses/>.    */
+ 
+ #include "gdbmtool.h"
+-#include <pwd.h>
+ 
+ char *
+ mkfilename (const char *dir, const char *file, const char *suf)
+@@ -44,6 +43,7 @@ mkfilename (const char *dir, const char *file, const char *suf)
+ char *
+ tildexpand (char *s)
+ {
++#if 0
+   if (s[0] == '~')
+     {
+       char *p = s + 1;
+@@ -64,6 +64,7 @@ tildexpand (char *s)
+       if (pw)
+ 	return mkfilename (pw->pw_dir, p + len + 1, NULL);
+     }
++#endif
+   return estrdup (s);
+ }
+ 
+diff --git a/tools/wordwrap.c b/tools/wordwrap.c
+index 526ab04..f93a8d8 100644
 --- a/tools/wordwrap.c
 +++ b/tools/wordwrap.c
 @@ -23,8 +23,10 @@
@@ -1175,14 +2991,19 @@ Signed-off-by: Li Wang <li.wang@...>
      {
        char *p = getenv ("COLUMNS");
        if (p)
-@@ -91,8 +97,10 @@ detect_right_margin (WORDWRAP_FILE wf)
+@@ -91,9 +97,11 @@ detect_right_margin (WORDWRAP_FILE wf)
        else
  	r = DEFAULT_RIGHT_MARGIN;
      }
 +#ifndef _WIN32
    else
      r = ws.ws_col;
+-  return r;
 +#endif
-   return r;
++    return r;
  }
  
+ /*
+-- 
+2.34.1
+
