@@ -1,0 +1,44 @@
+From cb78099f503302bcea70bac6ddf51668133384e6 Mon Sep 17 00:00:00 2001
+From: lifeipian <lifeipian@ncti-gba.cn>
+Date: Thu, 31 Jul 2025 12:29:43 +0000
+Subject: [PATCH] fix-duplicate-symbols
+
+Signed-off-by: lifeipian <lifeipian@ncti-gba.cn>
+---
+ ld/pep-dll-x86_64.c | 2 +-
+ ld/pep-dll.c        | 3 ++-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/ld/pep-dll-x86_64.c b/ld/pep-dll-x86_64.c
+index 39b6f3ae..e0ddd824 100644
+--- a/ld/pep-dll-x86_64.c
++++ b/ld/pep-dll-x86_64.c
+@@ -18,5 +18,5 @@
+    MA 02110-1301, USA.  */
+ 
+ #define COFF_WITH_pex64
+-
++#define EXCLUDE_PEP_DLL_DUPLICATES
+ #include "pep-dll.c"
+diff --git a/ld/pep-dll.c b/ld/pep-dll.c
+index e03209ce..d5e6da33 100644
+--- a/ld/pep-dll.c
++++ b/ld/pep-dll.c
+@@ -18,7 +18,7 @@
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 51 Franklin Street - Fifth Floor, Boston,
+    MA 02110-1301, USA.  */
+-
++#ifndef EXCLUDE_PEP_DLL_DUPLICATES
+ #define COFF_IMAGE_WITH_PE
+ #define COFF_WITH_PE
+ 
+@@ -61,3 +61,4 @@
+ #define pe_use_plus
+ 
+ #include "pe-dll.c"
++#endif /* EXCLUDE_PEP_DLL_DUPLICATES */
+\ No newline at end of file
+-- 
+2.34.1
+
