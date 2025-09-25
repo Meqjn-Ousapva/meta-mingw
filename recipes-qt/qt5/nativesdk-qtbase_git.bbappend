@@ -64,30 +64,5 @@ set OE_QMAKE_PATH_HOST_BINS=%OECORE_NATIVE_SYSROOT%\\usr\\bin
 for /f "delims=" %%i in ('qmake -query QT_INSTALL_LIBS') do set "QMAKESPEC=%%i\\mkspecs\\linux-oe-g++"
 set "QMAKESPEC=%QMAKESPEC:/=\\%"
 EOF
-
-    mkdir -p ${D}${SDKPATHNATIVE}/usr/bin
-    script=${D}${SDKPATHNATIVE}/usr/bin/qt.conf
-    cat > $script <<EOF
-[Paths]
-Prefix = \\\\usr
-Headers = \\\\usr\\\\include
-Libraries = \\\\usr\\\\lib
-ArchData = \\\\usr\\\\lib
-Data = \\\\usr\\\\share
-Binaries = \\\\usr\\\\bin
-LibraryExecutables = \\\\usr\\\\lib\\\\libexec
-Plugins = \\\\usr\\\\lib\\\\plugins
-Qml2Imports = \\\\usr\\\\lib\\\\qml
-Translations = \\\\usr\\\\share\\\\translations
-Documentation = \\\\usr\\\\share\\\\doc
-Settings = \\\\etc
-Examples = \\\\usr\\\\share\\\\examples
-Tests = \\\\usr\\\\share\\\\tests
-HostPrefix = @SDKROOT_NATIVE@
-HostData = @SDKROOT_TARGET@\\\\usr\\\\lib
-HostBinaries = @SDKROOT_NATIVE@\\\\usr\\\\bin
-HostLibraries = @SDKROOT_NATIVE@\\\\usr\\\\lib
-Sysroot = @SDKROOT_TARGET@
-EOF
 }
 
