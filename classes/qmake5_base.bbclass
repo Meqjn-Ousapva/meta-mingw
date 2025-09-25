@@ -43,9 +43,6 @@ export OE_QMAKE_AR = "${AR}"
 export OE_QMAKE_OBJCOPY = "${OBJCOPY}"
 export OE_QMAKE_STRIP = "echo"
 export OE_QMAKE_WINDRES= "${WINDRES}"
-export OE_QMAKE_NM= "${NM}"
-export OE_QMAKE_SYSROOT = "${RECIPE_SYSROOT}"
-export OE_WINDRES_INCLUDE = "${RECIPE_SYSROOT}/usr/local/oe-sdk-hardcoded-buildpath/sysroots/x86_64-w64-mingw32/usr/include/"
 
 # qmake reads if from shell environment
 export OE_QMAKE_QTCONF_PATH = "${WORKDIR}/qt.conf"
