@@ -27,7 +27,7 @@ create_sdk_files:prepend () {
     echo 'Sysroot = ${SDKTARGETSYSROOT}' >> $qtconf
 }
 
-create_sdk_files:append:mingw32 () {
+create_sdk_files:append:sdkmingw32 () {
     # Generate a qt.conf file to be deployed with the SDK
     qtconf=${SDK_OUTPUT}/${SDKPATHNATIVE}${OE_QMAKE_PATH_HOST_BINS}/qt.conf
     cat > $qtconf <<EOF
